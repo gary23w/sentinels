@@ -306,7 +306,11 @@ fn command(arguments: &[String]) -> Result<i32, String> {
                 println!("Measuring for about {:.0} more hour(s) before it refuses anything: garrett traffic", (left / 3600.0).ceil());
             }
             println!("Refused at the firewall now: {}", if cut.is_empty() { "nothing".to_string() } else { cut.join(", ") });
-            for name in shield::TRACKERS.iter().filter(|name| shield::has_own_network(name) && !cut.contains(&name.to_string())) {
+            let open: Vec<String> = kept["open"].as_array().into_iter().flatten().map(text).collect();
+            if !open.is_empty() {
+                println!("  left open, the firewall did not take it (it needs {}, and an agent that only reports never asks): {}", garrett::run::rights(), open.join(", "));
+            }
+            for name in shield::TRACKERS.iter().filter(|name| shield::has_own_network(name) && !cut.contains(&name.to_string()) && !open.contains(&name.to_string())) {
                 let Some(who) = shield::company(name) else { continue };
                 if allowed.contains(&who) {
                     println!("  left open, you allowed it: {name}");

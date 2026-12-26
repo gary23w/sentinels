@@ -146,6 +146,8 @@ pub struct Shield {
     pub traffic: BTreeMap<(String, String), Seen>,
     /// Until when the shield only measures.
     pub measure_until: f64,
+    /// The addresses the firewall holds, as it answered. What the shield wants refused is `cut`.
+    held: BTreeSet<String>,
     saved: f64,
     dirty: bool,
 }
@@ -236,15 +238,20 @@ impl Shield {
         found
     }
 
+    /// What the firewall holds now. Only these are ever recorded as refused.
+    pub fn set_held(&mut self, held: &[String]) {
+        self.held = held.iter().cloned().collect();
+    }
+
     pub fn save(&mut self, now: f64) {
         self.saved = now;
         self.dirty = false;
         let rows: Vec<Value> = self.traffic.iter().map(|((program, tracker), seen)| json!({"program": program, "tracker": tracker, "looks": seen.looks, "first": seen.first.trunc() as i64, "last": seen.last.trunc() as i64, "browser": seen.browser})).collect();
-        let cut = self.cut(now);
-        let cut_names: BTreeSet<&str> = cut.iter().filter_map(|address| self.resolved.get(address)).map(|(name, _)| name.as_str()).collect();
+        let (cut, open): (Vec<String>, Vec<String>) = self.cut(now).into_iter().partition(|address| self.held.contains(address));
+        let names = |list: &[String]| -> BTreeSet<&str> { list.iter().filter_map(|address| self.resolved.get(address)).map(|(name, _)| name.as_str()).collect() };
         let _ = std::fs::create_dir_all(&self.directory);
         let temporary = self.directory.join("shield.tmp");
-        if std::fs::write(&temporary, json!({"measure_until": self.measure_until, "traffic": rows, "cut": cut_names, "addresses": cut.len(), "at": now.trunc() as i64}).to_string()).is_ok() {
+        if std::fs::write(&temporary, json!({"measure_until": self.measure_until, "traffic": rows, "cut": names(&cut), "addresses": cut.len(), "open": names(&open), "at": now.trunc() as i64}).to_string()).is_ok() {
             let _ = std::fs::rename(&temporary, self.directory.join("shield.json"));
         }
     }
@@ -344,12 +351,28 @@ mod tests {
         assert_eq!(shield.cut(T + 90_000.0), ["68.67.160.117", "68.67.160.132"]);
         assert!(choose(&folder, "www.example.com", true).is_err());
         // What was measured is kept across a restart, and the day is not started again.
+        shield.set_held(&shield.cut(T + 90_000.0));
         shield.save(T + 90_000.0);
         let again = Shield::load(&folder, 24.0, T + 95_000.0);
         assert_eq!(again.traffic.len(), 4);
         assert_eq!(again.measure_until, shield.measure_until);
         assert_eq!(recorded(&folder)["cut"], json!(["ib.adnxs.com", "secure.adnxs.com"]));
         assert!(recorded(&folder)["traffic"][0]["last"].is_i64(), "times are kept as whole seconds");
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn only_what_the_firewall_took_is_recorded_as_refused() {
+        let folder = folder("held");
+        let mut shield = Shield::load(&folder, 0.0, T);
+        shield.learn_addresses(&[("bidder.criteo.com".to_string(), "74.119.117.5".to_string()), ("ib.adnxs.com".to_string(), "68.67.160.132".to_string())], T);
+        assert_eq!(shield.cut(T + 60.0).len(), 2);
+        shield.save(T + 60.0);
+        assert_eq!((&recorded(&folder)["cut"], &recorded(&folder)["addresses"]), (&json!([]), &json!(0)), "wanted, and not refused");
+        assert_eq!(recorded(&folder)["open"], json!(["bidder.criteo.com", "ib.adnxs.com"]));
+        shield.set_held(&["74.119.117.5".to_string(), "203.0.113.9".to_string()]);
+        shield.save(T + 120.0);
+        assert_eq!((&recorded(&folder)["cut"], &recorded(&folder)["open"]), (&json!(["bidder.criteo.com"]), &json!(["ib.adnxs.com"])));
         let _ = std::fs::remove_dir_all(&folder);
     }
 

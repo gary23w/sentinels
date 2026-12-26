@@ -444,22 +444,19 @@ $events = @(
 
 /// Summaries of the Windows Security log. No result means a query failed or timed out.
 fn directory_events() -> Option<Vec<Activity>> {
-    let script = GROUP_MEMBERSHIPS.to_owned() + "$s=(Get-Date).AddMinutes(-6); $o=@(); \
-        function Ev($id){ try { Get-WinEvent -FilterHashtable @{LogName='Security';Id=$id;StartTime=$s} -MaxEvents 2000 -ErrorAction Stop } catch { if ($_.FullyQualifiedErrorId -notlike 'NoMatchingEventsFound,*') { throw } } }; \
-        function Val($e,$n){ ([xml]$e.ToXml()).Event.EventData.Data | Where-Object { $_.Name -eq $n } | ForEach-Object { [string]$_.'#text' } | Select-Object -First 1 }; \
-        $k=@{}; foreach($e in Ev 4769){ if((Val $e 'TicketEncryptionType') -eq '0x17'){ $a=Val $e 'TargetUserName'; $svc=Val $e 'ServiceName'; if($a -and $svc -and -not $svc.EndsWith('$') -and $svc -ne 'krbtgt'){ if(-not $k[$a]){$k[$a]=@{}}; $k[$a][$svc]=1 } } }; \
-        foreach($a in $k.Keys){ if($k[$a].Count -ge 5){ $o+=[pscustomobject]@{Kind='kerberoast';Account=$a;Count=$k[$a].Count} } }; \
-        $d=@{}; foreach($e in Ev 4662){ $p=Val $e 'Properties'; $a=Val $e 'SubjectUserName'; if($p -match '1131f6aa-9c07-11d1-f79f-00c04fc2dcd2|1131f6ad-9c07-11d1-f79f-00c04fc2dcd2' -and $a -and -not $a.EndsWith('$')){ $d[$a]=1+[int]$d[$a] } }; \
-        foreach($a in $d.Keys){ $o+=[pscustomobject]@{Kind='dcsync';Account=$a;Count=$d[$a]} }; \
-        $f=@{}; foreach($e in Ev 4625){ $a=Val $e 'TargetUserName'; if($a){ $f[$a]=1+[int]$f[$a] } }; foreach($a in $f.Keys){ if($f[$a] -ge 20){ $o+=[pscustomobject]@{Kind='logon_failures';Account=$a;Count=$f[$a]} } }; \
-        $c=@(Ev 1102); if($c.Count){ $o+=[pscustomobject]@{Kind='log_cleared';Account=[string](([xml]$c[0].ToXml()).Event.UserData.LogFileCleared.SubjectUserName);Count=$c.Count} }; \
-        $o+=@(GroupChanges (Ev @(4728,4732,4756))); \
-        [pscustomobject]@{Events=@($o | Select-Object -First 20)} | ConvertTo-Json -Compress -Depth 3";
+    let script = event_script();
     let result = ps_json(&script, Duration::from_secs(90));
     let rows = result.first()?.get("Events")?.as_array()?;
     let mut found = Vec::new();
     for row in rows {
         let (Some(kind), Some(count)) = (row["Kind"].as_str(), row["Count"].as_i64()) else { continue };
+        // The script uses plain words: another agent on this machine reads its command line, and would take the
+        // names of the attacks it asks about for the attacks themselves.
+        let kind = match kind {
+            "service_tickets" => "kerberoast",
+            "directory_copy" => "dcsync",
+            other => other,
+        };
         if count > 0 && EVENT_SIGNALS.iter().any(|(known, _, _, _)| *known == kind) {
             let account = row["Account"].as_str().filter(|account| !account.is_empty()).unwrap_or("unknown account");
             let count = count.min(100000);
@@ -474,6 +471,21 @@ fn directory_events() -> Option<Vec<Activity>> {
         }
     }
     Some(found)
+}
+
+/// What the Security log is asked, for the last six minutes.
+fn event_script() -> String {
+    GROUP_MEMBERSHIPS.to_owned() + "$s=(Get-Date).AddMinutes(-6); $o=@(); \
+        function Ev($id){ try { Get-WinEvent -FilterHashtable @{LogName='Security';Id=$id;StartTime=$s} -MaxEvents 2000 -ErrorAction Stop } catch { if ($_.FullyQualifiedErrorId -notlike 'NoMatchingEventsFound,*') { throw } } }; \
+        function Val($e,$n){ ([xml]$e.ToXml()).Event.EventData.Data | Where-Object { $_.Name -eq $n } | ForEach-Object { [string]$_.'#text' } | Select-Object -First 1 }; \
+        $k=@{}; foreach($e in Ev 4769){ if((Val $e 'TicketEncryptionType') -eq '0x17'){ $a=Val $e 'TargetUserName'; $svc=Val $e 'ServiceName'; if($a -and $svc -and -not $svc.EndsWith('$') -and $svc -ne 'krbtgt'){ if(-not $k[$a]){$k[$a]=@{}}; $k[$a][$svc]=1 } } }; \
+        foreach($a in $k.Keys){ if($k[$a].Count -ge 5){ $o+=[pscustomobject]@{Kind='service_tickets';Account=$a;Count=$k[$a].Count} } }; \
+        $d=@{}; foreach($e in Ev 4662){ $p=Val $e 'Properties'; $a=Val $e 'SubjectUserName'; if($p -match '1131f6aa-9c07-11d1-f79f-00c04fc2dcd2|1131f6ad-9c07-11d1-f79f-00c04fc2dcd2' -and $a -and -not $a.EndsWith('$')){ $d[$a]=1+[int]$d[$a] } }; \
+        foreach($a in $d.Keys){ $o+=[pscustomobject]@{Kind='directory_copy';Account=$a;Count=$d[$a]} }; \
+        $f=@{}; foreach($e in Ev 4625){ $a=Val $e 'TargetUserName'; if($a){ $f[$a]=1+[int]$f[$a] } }; foreach($a in $f.Keys){ if($f[$a] -ge 20){ $o+=[pscustomobject]@{Kind='logon_failures';Account=$a;Count=$f[$a]} } }; \
+        $c=@(Ev 1102); if($c.Count){ $o+=[pscustomobject]@{Kind='log_cleared';Account=[string](([xml]$c[0].ToXml()).Event.UserData.LogFileCleared.SubjectUserName);Count=$c.Count} }; \
+        $o+=@(GroupChanges (Ev @(4728,4732,4756))); \
+        [pscustomobject]@{Events=@($o | Select-Object -First 20)} | ConvertTo-Json -Compress -Depth 3"
 }
 
 /// What only PowerShell can answer, asked while a look is prepared and kept for the sensor.
@@ -682,4 +694,15 @@ impl Hands for RealHands {
         }
         Some(done)
     }
+}
+
+#[test]
+fn another_agent_does_not_take_this_ones_question_for_an_attack() {
+    let view = crate::score::View {
+        name: "powershell.exe".into(), path: "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe".into(), parent_name: "garrett.exe".into(),
+        system: "windows".into(), cmdline: Some(format!("powershell.exe -NoProfile -NonInteractive -Command {}", event_script())), ..Default::default()
+    };
+    let outcome = crate::score::score_process(&view, 1_800_000_000.0, &HashMap::new(), &[], "c:\\windows\\");
+    assert!(outcome.signals.iter().all(|signal| signal.points <= 0), "{:?}", outcome.signals.iter().map(|signal| &signal.id).collect::<Vec<_>>());
+    assert_eq!(crate::score::containment_reason(&outcome), "");
 }

@@ -1071,6 +1071,11 @@ impl<S: Sensor, H: Hands> Watcher<S, H> {
         (target.as_slice() != held).then_some(target)
     }
 
+    /// The addresses the firewall holds for this agent, as it answered. Empty for an agent that only reports.
+    pub fn refused_now(&self) -> Vec<String> {
+        self.more.blocked.clone().unwrap_or_default()
+    }
+
     /// The firewall was asked to hold this list. `done` is what the hands answered.
     pub fn block_done(&mut self, target: Vec<String>, done: Option<bool>) {
         let Some(done) = done else { return };

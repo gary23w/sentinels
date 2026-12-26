@@ -144,7 +144,10 @@ struct Running {
     /// What would start each reported program again, asked once for each program file.
     persistence: std::collections::HashMap<String, Vec<Value>>,
     shield: Arc<Mutex<crate::shield::Shield>>,
-    shield_said: usize,
+    /// How many tracker addresses were last said to be refused, and how many to be left open.
+    shield_said: (usize, usize),
+    /// The list the firewall did not take, and when: the same list is not tried again at once.
+    block_refused: Option<(Vec<String>, Instant)>,
     directory: std::path::PathBuf,
 }
 
@@ -320,7 +323,31 @@ fn build(state: &State, salt: &str, mode: &str, clean: bool, fallback_kill: bool
             }
         });
     }
-    Running { watcher, looked, started, wake, feeds, refreshed: None, woken: false, persistence: std::collections::HashMap::new(), shield: start_shield(state), shield_said: usize::MAX, directory: state.directory.clone() }
+    Running { watcher, looked, started, wake, feeds, refreshed: None, woken: false, persistence: std::collections::HashMap::new(), shield: start_shield(state), shield_said: (0, 0), block_refused: None, directory: state.directory.clone() }
+}
+
+/// How long the same list is left alone after the firewall did not take it.
+const BLOCK_AGAIN: Duration = Duration::from_secs(600);
+
+/// What is said when the count of refused and of left open tracker addresses changes. `acts` is false for an
+/// agent that only reports.
+fn shield_line((refused, open): (usize, usize), before: (usize, usize), acts: bool) -> Option<String> {
+    let left = match (open, acts) {
+        (0, _) => None,
+        (_, false) => Some(format!("{open} tracker address(es) left open, since this agent only reports")),
+        (_, true) => Some(format!("{open} tracker address(es) left open: the firewall did not take them, which needs {}", rights())),
+    };
+    match (refused, left) {
+        (0, None) => (before.0 > 0).then(|| "nothing is refused now".to_string()),
+        (0, Some(left)) => Some(left),
+        (_, None) => Some(format!("{refused} tracker address(es) refused at the firewall (see: garrett shield)")),
+        (_, Some(left)) => Some(format!("{refused} tracker address(es) refused at the firewall, {left}")),
+    }
+}
+
+/// What writing the firewall takes, in this system's words.
+pub fn rights() -> &'static str {
+    if cfg!(windows) { "administrator rights" } else { "root" }
 }
 
 impl Running {
@@ -341,28 +368,37 @@ impl Running {
         };
         // The firewall is written here, with the watcher let go: writing it takes many commands on some systems,
         // and a responder must never wait behind them.
-        let change = self.watcher.lock().ok().and_then(|mut watcher| {
-            watcher.set_shield(&wanted);
-            watcher.block_wanted()
-        });
-        if let Some(target) = change {
+        let (change, acts) = match self.watcher.lock() {
+            Ok(mut watcher) => {
+                watcher.set_shield(&wanted);
+                (watcher.block_wanted(), watcher.hands.is_some())
+            }
+            Err(_) => (None, false),
+        };
+        let lately = |target: &Vec<String>| self.block_refused.as_ref().is_some_and(|(refused, at)| refused == target && at.elapsed() < BLOCK_AGAIN);
+        if let Some(target) = change.filter(|target| !lately(target)) {
             use crate::watch::Hands;
             let done = RealHands::default().block(&target);
+            self.block_refused = (done != Some(true)).then(|| (target.clone(), Instant::now()));
             if let Ok(mut watcher) = self.watcher.lock() {
                 watcher.block_done(target, done);
             }
         }
-        if wanted.len() != self.shield_said {
-            // What is refused changed: the record the commands read is written now, not at the next minute.
-            if let Ok(mut shield) = self.shield.lock() {
-                shield.save(now());
+        // Only what the firewall took is called refused.
+        let held = self.watcher.lock().map(|watcher| watcher.refused_now()).unwrap_or_default();
+        let refused = wanted.iter().filter(|address| held.contains(address)).count();
+        let said = (refused, wanted.len() - refused);
+        if let Ok(mut shield) = self.shield.lock() {
+            shield.set_held(&held);
+            if said != self.shield_said {
+                shield.save(now()); // the record the commands read is written now, not at the next minute
             }
-            if !wanted.is_empty() {
-                println!("garrett: privacy shield: {} tracker address(es) refused at the firewall (see: garrett shield)", wanted.len());
-            } else if self.shield_said != usize::MAX && self.shield_said > 0 {
-                println!("garrett: privacy shield: nothing is refused now");
+        }
+        if said != self.shield_said {
+            if let Some(line) = shield_line(said, self.shield_said, acts) {
+                println!("garrett: privacy shield: {line}");
             }
-            self.shield_said = wanted.len();
+            self.shield_said = said;
         }
     }
 
@@ -697,4 +733,15 @@ pub fn let_go(state: &State) -> usize {
     watcher.own.insert(std::process::id());
     watcher.keep_in(&state.directory, false);
     watcher.release_all(now())
+}
+
+#[test]
+fn the_shield_says_refused_only_for_what_the_firewall_took() {
+    let none = (0, 0);
+    assert_eq!(shield_line((4, 0), none, true).unwrap(), "4 tracker address(es) refused at the firewall (see: garrett shield)");
+    assert_eq!(shield_line((0, 4), none, false).unwrap(), "4 tracker address(es) left open, since this agent only reports");
+    assert!(shield_line((0, 4), none, true).unwrap().starts_with("4 tracker address(es) left open: the firewall did not take them"));
+    assert!(shield_line((3, 1), none, true).unwrap().starts_with("3 tracker address(es) refused at the firewall, 1 tracker address(es) left open"));
+    assert_eq!(shield_line(none, (4, 0), true).unwrap(), "nothing is refused now");
+    assert_eq!(shield_line(none, (0, 4), false), None);
 }
