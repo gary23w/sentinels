@@ -295,7 +295,13 @@ mod tests {
     struct TestFolder(PathBuf);
     impl TestFolder {
         fn new() -> Self {
-            Self(temporary_folder().expect("allocate exclusive test directory"))
+            // macOS gives each user a temporary folder of their own, which the installer refuses. The tests then
+            // use /var/tmp, the shared one that belongs to the system.
+            #[cfg(unix)]
+            let base = trusted_unix_temp_base(&env::temp_dir()).or_else(|_| trusted_unix_temp_base(Path::new("/var/tmp"))).expect("a system temporary directory");
+            #[cfg(not(unix))]
+            let base = env::temp_dir();
+            Self(private_temporary_folder(&base).expect("allocate exclusive test directory"))
         }
     }
     impl Drop for TestFolder {
@@ -453,7 +459,7 @@ mod tests {
             assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
             return;
         }
-        let folder = TestFolder::new();
+        let folder = TestFolder(temporary_folder().unwrap());
         assert_eq!(folder.0.parent().unwrap(), PathBuf::from(env::var_os("GARRETT_EXPECTED_TEMP_BASE").unwrap()));
     }
 
