@@ -6,12 +6,7 @@
 <title>AI-operated intrusions - sentinels</title>
 <meta name="description" content="What an intrusion run by an AI agent looks like on a server or computer, the marks it leaves, and how the garrett agent ends it without calling a model.">
 <link rel="canonical" href="https://gary23w.github.io/sentinels/ai-attacks.html">
-<link rel="icon" type="image/x-icon" href="favicon.ico?v=1">
-<link rel="icon" type="image/png" sizes="32x32" href="favicon-32x32.png?v=1">
-<link rel="icon" type="image/png" sizes="16x16" href="favicon-16x16.png?v=1">
-<link rel="icon" type="image/png" sizes="96x96" href="favicon-96x96.png?v=1">
-<link rel="icon" type="image/svg+xml" sizes="any" href="favicon.svg?v=1">
-<link rel="apple-touch-icon" sizes="180x180" href="apple-touch-icon.png?v=1">
+<link rel="icon" href="sentinels-icon.png?v=2" type="image/png" sizes="64x64">
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="sentinels">
 <meta property="og:title" content="How garrett ends an intrusion that an AI agent runs">
@@ -22,16 +17,15 @@
 <meta property="og:image:height" content="630">
 <meta property="og:image:alt" content="Sentinels. Stop intrusions at the host. Linux, macOS and Windows.">
 <meta name="twitter:card" content="summary_large_image">
-<meta name="theme-color" content="#ffffff">
-<link rel="stylesheet" href="garrett-mode.css?v=1">
 <style>
+:root { color-scheme: light; }
 * { box-sizing: border-box; }
-html { background: var(--ag-bg); }
-body { max-width: 80ch; margin: 0 auto; padding: 1rem 1.25rem 3rem; color: var(--ag-text); font: 16px/1.5 var(--ag-mono); }
-a { color: var(--ag-link); text-decoration: underline; text-underline-offset: 2px; }
-a:hover, a:focus-visible { color: var(--ag-heading); }
+html { background: #f6f5f0; }
+body { max-width: 80ch; margin: 0 auto; padding: 1rem 1.25rem 3rem; color: #1c1c1b; font: 16px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+a { color: #165278; text-decoration: underline; text-underline-offset: 2px; }
+a:hover, a:focus-visible { color: #0b334c; }
 .masthead, .foot { display: flex; justify-content: space-between; gap: 1rem; font-size: .92rem; }
-.masthead { padding-bottom: .45rem; border-bottom: 1px solid var(--ag-muted); }
+.masthead { padding-bottom: .45rem; border-bottom: 1px solid #8a8a83; }
 nav { margin: 1rem 0 1.5rem; font-size: .88rem; }
 h1.name { font: inherit; margin: .5rem 0 .7rem 2ch; }
 h2 { margin: 1.65rem 0 .45rem; font-size: 1rem; line-height: inherit; letter-spacing: .02em; }
@@ -41,13 +35,12 @@ ul { padding-left: 2ch; }
 li { margin: .25rem 0; }
 dt { font-weight: 700; margin-top: .6rem; }
 dd { margin: .1rem 0 .6rem 2ch; }
-pre { padding: .55rem 0; border-top: 1px solid var(--ag-border); border-bottom: 1px solid var(--ag-border); white-space: pre-wrap; overflow-wrap: anywhere; }
+pre { padding: .55rem 0; border-top: 1px solid #c4c4bd; border-bottom: 1px solid #c4c4bd; white-space: pre-wrap; overflow-wrap: anywhere; }
 code { font: inherit; }
-blockquote { margin: .4rem 0 .8rem 4ch; padding-left: 1.5ch; border-left: 2px solid var(--ag-border); color: var(--ag-text); }
-.foot { margin-top: 2.4rem; padding-top: .4rem; border-top: 1px solid var(--ag-muted); }
+blockquote { margin: .4rem 0 .8rem 4ch; padding-left: 1.5ch; border-left: 2px solid #c4c4bd; color: #33332f; }
+.foot { margin-top: 2.4rem; padding-top: .4rem; border-top: 1px solid #8a8a83; }
 section { scroll-margin-top: 1rem; }
 @media (max-width: 38rem) { .masthead .middle { display: none; } body { font-size: 15px; } }
-h1, h2, h3, b, strong { color: var(--ag-heading); }
 </style>
 </head>
 <body id="top">

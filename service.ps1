@@ -13,9 +13,9 @@
 $ErrorActionPreference = 'Stop'
 if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'Run this from an elevated PowerShell.' }
 $base = if ($env:GARRETT_BASE) { $env:GARRETT_BASE } else { 'https://gary23w.github.io/sentinels' }
-$releaseVersion = '1.9.4'
+$releaseVersion = '1.9.6'
 $release = if ($env:GARRETT_RELEASE) { $env:GARRETT_RELEASE } else { 'https://github.com/gary23w/sentinels/releases/download/v' + $releaseVersion }
-$pinnedInstaller = '9f865d8491d2490c5b524d322c2504a1de53807a8ab8686b1c4a2883fece5178'
+$pinnedInstaller = '2c9004841c175c3fb7d792de2b8583edc098e007ddd166a94e50a33d6b5acd17'
 foreach ($address in @($base, $release)) {
   $uri = $null
   if (-not [Uri]::TryCreate($address, [UriKind]::Absolute, [ref]$uri) -or $uri.Scheme -cne 'https' -or -not $uri.Host -or $uri.UserInfo -or $uri.Query -or $uri.Fragment) { throw 'The release addresses must be HTTPS addresses without credentials or a query.' }
