@@ -592,6 +592,27 @@ pub fn run(state: &State, saved: &Value, wanted: &str, clean: bool) -> i32 {
     let mode = agent::lower_mode(given, wanted).to_string();
     println!("garrett: reporting to {server} (mode: {mode}{})", if mode != given { format!(", as this machine's configuration asks; its service allows {given}") } else { String::new() });
     listen_for_stop();
+    // The service refused this credential before: wait, longer each time, before asking again. Nothing is watched
+    // meanwhile, so nothing is paused with no service to decide about it.
+    let wait = agent::refused_wait(state, &token, now());
+    if wait > 0.0 {
+        println!("garrett: the service refused this machine's credential. Asking again in {} minutes. Enrol again if the device was removed there.", (wait / 60.0).ceil());
+        let until = Instant::now() + Duration::from_secs_f64(wait);
+        let mut look = Instant::now() + Duration::from_secs(10);
+        while !STOP.load(Ordering::SeqCst) && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(500));
+            if Instant::now() >= look || Instant::now() >= until {
+                look = Instant::now() + Duration::from_secs(10);
+                // Enrolled again meanwhile, or the credential was removed here: start over with what is saved now.
+                if !state.load().is_ok_and(|newer| newer.is_some_and(|record| record == *saved)) {
+                    return 2;
+                }
+            }
+        }
+        if STOP.load(Ordering::SeqCst) {
+            return 0;
+        }
+    }
     let mut running = build(state, &text("salt"), &mode, clean, saved["fallback"] == "kill", saved["decide_after"].as_f64().unwrap_or(20.0), &service_addresses(&server));
     let clamp = |value: &Value, low: f64, high: f64, fallback: f64| value.as_f64().filter(|_| value.is_i64() || value.is_u64()).map(|number| number.clamp(low, high)).unwrap_or(fallback);
     let (mut interval, mut pulse) = (clamp(&saved["interval"], 60.0, 3600.0, 300.0), clamp(&saved["pulse"], 30.0, 600.0, 60.0));
@@ -689,6 +710,9 @@ pub fn run(state: &State, saved: &Value, wanted: &str, clean: bool) -> i32 {
                     results.drain(..sending.len());
                     pending.retain(|known| !cases.iter().any(|sent| sent["key"] == known["key"]));
                     failures = 0;
+                    if first {
+                        agent::forget_refused(state);
+                    }
                     first = false;
                     send_after = now() + if waiting { 5.0 } else { 30.0 };
                 }
@@ -699,6 +723,9 @@ pub fn run(state: &State, saved: &Value, wanted: &str, clean: bool) -> i32 {
                         watcher.release_all(now());
                         watcher.unblock();
                     }
+                    // Exit promptly after releasing held processes. The next start waits without a watcher.
+                    eprintln!("garrett: device credential refused (401). Check the enrolment before retrying.");
+                    agent::note_refused(state, &token, now());
                     return 2;
                 }
                 other => {

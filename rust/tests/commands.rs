@@ -1,6 +1,6 @@
 //! The `garrett` command as a person runs it, on a made-up state folder: what it says.
 
-use garrett::agent::lower_mode;
+use garrett::agent::{forget_refused, lower_mode, note_refused, refused_wait, State};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -64,5 +64,49 @@ fn cases_says_where_an_enrolled_machines_cases_are_and_lists_the_ones_it_saw() {
     assert_eq!(code, 0);
     assert!(out.starts_with(&format!("{said}The latest ones seen on this machine:\n")), "{out}");
     assert!(out.lines().nth(2).is_some_and(|line| line.contains(&"c".repeat(32)) && line.contains("HOSTILE") && line.contains("[stopped]") && line.ends_with("shell_from_web_server, risky_command_line")), "{out}");
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+/// A machine its service removed asks again later and later, not every few seconds: five minutes after the first
+/// refusal, twice as long after each one that follows, six hours at most. A new credential starts fresh.
+#[test]
+fn a_refused_credential_is_asked_about_later_and_later() {
+    let folder = folder("refused");
+    let state = State::new(folder.to_str());
+    let (token, other) = ("a".repeat(64), "c".repeat(64));
+    assert_eq!(refused_wait(&state, &token, 1000.0), 0.0, "never refused: no wait");
+    note_refused(&state, &token, 1000.0);
+    assert_eq!(refused_wait(&state, &token, 1000.0), 300.0);
+    assert_eq!(refused_wait(&state, &token, 1020.0), 280.0, "the time already gone counts");
+    assert_eq!(refused_wait(&state, &token, 1300.0), 0.0);
+    assert_eq!(refused_wait(&state, &token, 900.0), 300.0, "a clock set back does not lengthen the wait");
+    assert_eq!(refused_wait(&state, &other, 1000.0), 0.0, "a new credential does not wait");
+    let mut at = 1000.0;
+    for expected in [600.0, 1200.0, 2400.0, 4800.0, 9600.0, 19200.0, 21600.0, 21600.0] {
+        at += 100000.0;
+        note_refused(&state, &token, at);
+        assert_eq!(refused_wait(&state, &token, at), expected);
+    }
+    // The note holds no part of the credential itself.
+    let note = std::fs::read_to_string(folder.join("refused.json")).unwrap();
+    assert!(!note.contains(&token[..16]));
+    // Another credential refused starts its own count.
+    note_refused(&state, &other, at);
+    assert_eq!(refused_wait(&state, &other, at), 300.0);
+    assert_eq!(refused_wait(&state, &token, at), 0.0);
+    // An accepted report ends the waiting.
+    forget_refused(&state);
+    assert_eq!(refused_wait(&state, &other, at), 0.0);
+    assert!(!folder.join("refused.json").exists());
+    forget_refused(&state);
+    let path = folder.join("refused.json");
+    for broken in ["{".to_string(), "x".repeat(513), note.replace("\"at\"", "\"missing\"")] {
+        std::fs::write(&path, broken).unwrap();
+        assert_eq!(refused_wait(&state, &token, at), 0.0);
+    }
+    note_refused(&state, &token, at);
+    assert_eq!(refused_wait(&state, &token, at), 300.0);
+    state.remove();
+    assert!(!path.exists());
     let _ = std::fs::remove_dir_all(&folder);
 }
