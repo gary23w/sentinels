@@ -1,3 +1,25 @@
+garrett (1.9.4) stable; urgency=medium
+
+  * Windows: garrett no longer takes another garrett on the same machine for
+    a credential theft tool. The question it asks the Security log now uses
+    plain words, so a second copy reading that command line does not match it.
+  * Windows: installing works while another program is running the installed
+    garrett.exe. The running file is moved aside first, and put back if the
+    installation fails.
+  * The privacy shield says refused only for the addresses the firewall
+    holds. An agent that only reports, or that lacks the rights to write the
+    firewall, now says what is left open and why.
+  * Windows: an addition to a privileged group is recognised by the group's
+    identifier, so renamed and localized groups are reported too, and the
+    case names the member, the group and who made the change.
+  * Active Directory: deploy/domain-rollout.ps1 installs garrett on the
+    machines of a domain with Group Policy. See deploy/active-directory-lab.md.
+  * The service raises a case when an enrolled machine stops answering
+    (SILENT_CASES=off turns this off), can serve several organisations with
+    separate databases and keys, and has an optional request log.
+
+ -- sentinels <noreply@sentinels.invalid>  Mon, 28 Dec 2026 13:20:00 +0000
+
 garrett (1.9.3) stable; urgency=medium
 
   * The name sentinels finds garrett. Every package's description says it
