@@ -425,7 +425,68 @@ impl State {
 
     pub fn remove(&self) {
         let _ = std::fs::remove_file(self.path());
+        forget_refused(self);
     }
+}
+
+/// A credential the service refused is asked about again later and later, so a machine removed on its service
+/// does not start, ask and stop every few seconds for good. The note names the credential it is about, so a new
+/// enrolment starts fresh.
+const REFUSED_FIRST_WAIT: f64 = 300.0;
+const REFUSED_LONGEST_WAIT: f64 = 6.0 * 3600.0;
+
+fn refused_path(state: &State) -> PathBuf {
+    state.directory.join("refused.json")
+}
+
+fn credential_mark(token: &str) -> String {
+    Sha256::digest(token.as_bytes()).iter().take(16).map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn refused_note(state: &State, token: &str) -> Option<Value> {
+    let path = refused_path(state);
+    let metadata = std::fs::symlink_metadata(&path).ok()?;
+    if !metadata.is_file() || metadata.len() > 512 {
+        return None;
+    }
+    let note: Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    (note["credential"] == credential_mark(token) && note["at"].as_f64()?.is_finite()
+        && note["times"].as_u64()? > 0).then_some(note)
+}
+
+/// How many seconds a start waits, at the time `at`, before it asks the service again: none when the service has
+/// not refused this credential, five minutes after the first refusal, twice as long after each one that follows,
+/// six hours at most.
+pub fn refused_wait(state: &State, token: &str, at: f64) -> f64 {
+    let Some(note) = refused_note(state, token) else { return 0.0 };
+    let times = note["times"].as_u64().unwrap_or(1).clamp(1, 16) as i32;
+    let wait = (REFUSED_FIRST_WAIT * 2f64.powi(times - 1)).min(REFUSED_LONGEST_WAIT);
+    // A clock that was set back never makes the wait longer than it is.
+    let since = (at - note["at"].as_f64().unwrap_or(at)).max(0.0);
+    (wait - since).max(0.0)
+}
+
+/// The service refused this credential at the time `at`.
+pub fn note_refused(state: &State, token: &str, at: f64) {
+    use std::io::Write;
+    let times = refused_note(state, token).and_then(|note| note["times"].as_u64()).unwrap_or(0).min(1000) + 1;
+    let temporary = state.directory.join(format!("refused-{}.tmp", random_hex(6)));
+    let Ok(mut file) = std::fs::File::create_new(&temporary) else {
+        eprintln!("garrett: could not save the retry time in the state folder");
+        return;
+    };
+    let note = json!({"credential": credential_mark(token), "times": times, "at": at});
+    let written = private(&temporary, 0o600).and_then(|_| file.write_all(note.to_string().as_bytes()));
+    drop(file);
+    if written.and_then(|_| std::fs::rename(&temporary, refused_path(state))).is_err() {
+        let _ = std::fs::remove_file(&temporary);
+        eprintln!("garrett: could not save the retry time in the state folder");
+    }
+}
+
+/// The service accepted a report from this machine: there is nothing left to wait for.
+pub fn forget_refused(state: &State) {
+    let _ = std::fs::remove_file(refused_path(state));
 }
 
 pub fn private(path: &Path, mode: u32) -> std::io::Result<()> {

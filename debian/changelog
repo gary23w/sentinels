@@ -1,3 +1,11 @@
+garrett (1.9.7) stable; urgency=medium
+
+  * After a service refuses a device credential, release held processes and
+    wait before reporting again. Preserve the delay across restarts, up to
+    six hours. A fresh enrolment starts without a delay.
+
+ -- Garrett Stimpson <61893883+gary23w@users.noreply.github.com>  Mon, 28 Dec 2026 18:30:00 +0000
+
 garrett (1.9.6) stable; urgency=high
 
   * Allocate private installer folders atomically and leave pre-existing
