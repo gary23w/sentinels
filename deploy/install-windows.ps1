@@ -79,6 +79,21 @@ function Lock-File([string]$path) {
   $rules = $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])
   if (@($rules | Where-Object { $_.AccessControlType -eq 'Allow' -and $_.IdentityReference.Value -notin @('S-1-5-18', 'S-1-5-32-544', 'S-1-5-32-545') }).Count) { throw 'A Sentinel program file allows another account to modify it.' }
 }
+# Windows keeps the file of a running program in use: it can be renamed, but not overwritten or deleted. The Agent
+# Garrett app runs this same program for the person signed in, so it is moved aside first. Returned are the copies
+# running from it, to be ended once the new file is in its place; the app then starts its own again from that one.
+function Move-RunningAside([string]$file, [string]$aside) {
+  $from = { @(Get-Process -Name 'garrett*' -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path -in $file, $aside }) }
+  if (Test-Path -LiteralPath $aside) {
+    Remove-Item -LiteralPath $aside -Force -ErrorAction SilentlyContinue
+    if (Test-Path -LiteralPath $aside) { Stop-Running (& $from); Remove-Item -LiteralPath $aside -Force }
+  }
+  if (Test-Path -LiteralPath $file) { Move-Item -LiteralPath $file -Destination $aside -Force }
+  & $from
+}
+function Stop-Running([object[]]$programs) {
+  foreach ($program in $programs) { try { $program.Kill(); [void]$program.WaitForExit(5000) } catch { } }
+}
 # The agent: beside the installer in the release bundle, or built in this checkout.
 $source = @((Join-Path $root 'garrett.exe'), (Join-Path $root 'rust\target\release\garrett.exe')) | Where-Object { Test-Path $_ } | Select-Object -First 1
 if (-not $source) { throw 'garrett.exe was not found. Use the release bundle, or build it first: cd rust; cargo build --release --locked' }
@@ -91,12 +106,20 @@ foreach ($item in Get-ChildItem -LiteralPath $install -Force) {
 }
 if (Get-ScheduledTask -TaskName 'garrett' -ErrorAction SilentlyContinue) { Stop-ScheduledTask -TaskName 'garrett' -ErrorAction SilentlyContinue; Start-Sleep -Seconds 2 }
 $agent = Join-Path $install 'garrett.exe'
+$aside = Join-Path $install 'garrett-old.exe'
+$running = @(Move-RunningAside $agent $aside)
 foreach ($name in $known) {
   $old = Join-Path $install $name
-  if (Test-Path -LiteralPath $old) { Remove-Item -LiteralPath $old -Force }
+  if ($old -ne $aside -and (Test-Path -LiteralPath $old)) { Remove-Item -LiteralPath $old -Force }
 }
-Copy-Item -LiteralPath $source -Destination $agent
+try { Copy-Item -LiteralPath $source -Destination $agent }
+catch {
+  if (Test-Path -LiteralPath $aside) { Move-Item -LiteralPath $aside -Destination $agent -Force }
+  throw
+}
 Lock-File $agent
+Stop-Running $running
+Remove-Item -LiteralPath $aside -Force -ErrorAction SilentlyContinue
 foreach ($notice in 'LICENSE', 'NOTICES.md') {
   $sourceNotice = Join-Path $root $notice
   if (Test-Path -LiteralPath $sourceNotice) {
