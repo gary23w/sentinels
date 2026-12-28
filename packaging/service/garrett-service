@@ -15,7 +15,7 @@ BASE=${GARRETT_BASE:-https://gary23w.github.io/sentinels}
 setting() { sed -n "s/^$1=//p" "$ETC/service.conf" | tail -n 1; }
 need_root() { [ -r "$ETC/service.conf" ] || { echo "Run this as root (put sudo before it)." >&2; exit 1; }; }
 # The service's own certificate is the only one trusted for these local requests.
-api() { curl -fsS --cacert "$ETC/tls.crt" -H "Authorization: Bearer $(setting ADMIN_TOKEN)" "https://127.0.0.1:$(setting PORT)$1"; }
+api() { printf 'Authorization: Bearer %s\n' "$(setting ADMIN_TOKEN)" | curl -fsS --cacert "$ETC/tls.crt" -H @- "https://127.0.0.1:$(setting PORT)$1"; }
 case "${1:-}" in
   join)
     need_root
