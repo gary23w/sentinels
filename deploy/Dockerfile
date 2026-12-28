@@ -1,5 +1,5 @@
-# garrett, the Sentinel agent, for container hosts. Build from the repository root:
-#   docker build -f deploy/Dockerfile -t garrett .
+# garrett, the Sentinel agent, for container hosts. Build and update a versioned local image as described in
+# deploy/kubernetes.md. The container's agent updater is disabled.
 FROM rust:1-slim AS build
 COPY rust /src/rust
 RUN cd /src/rust && cargo build --release --locked

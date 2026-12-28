@@ -6,7 +6,8 @@
 # process-start feed and for refusing shared attacker addresses when the service has fleet blocking on, and KILL
 # for pausing or stopping a hostile program.
 #
-# Build the image from the repository root:  docker build -f deploy/Dockerfile -t garrett .
+# Build and load a versioned image on every node, then render this template with deploy/render-kubernetes.py.
+# See deploy/kubernetes.md for installation, runtime image loading and updates.
 apiVersion: v1
 kind: Namespace
 metadata:
@@ -27,6 +28,8 @@ metadata:
   name: garrett
   namespace: garrett
 spec:
+  updateStrategy:
+    type: RollingUpdate
   selector:
     matchLabels: {app: garrett}
   template:
@@ -39,8 +42,8 @@ spec:
         - operator: Exists
       containers:
         - name: agent
-          image: garrett:latest
-          imagePullPolicy: IfNotPresent
+          image: garrett:@VERSION@
+          imagePullPolicy: Never
           env:
             - name: SENTINEL_SERVER
               valueFrom: {secretKeyRef: {name: garrett-enrolment, key: server}}

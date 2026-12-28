@@ -90,7 +90,7 @@ irm https://gary23w.github.io/sentinels/service.ps1 | iex
 
 Every machine now protects itself and reports to your hub, and what one machine learns from an attack protects the rest. Keep the line private: anyone who has it can add a machine. To print it again: `sudo garrett-service join` (on a Windows hub, `"C:\Program Files\garrett-service\garrett-service.cmd" join`).
 
-On Kubernetes, `deploy/kubernetes-daemonset.yaml` puts garrett on every node: build the image, fill in your hub's address and key, and `kubectl apply` it.
+On Kubernetes, [deploy/kubernetes.md](deploy/kubernetes.md) explains how to build a versioned image, load it into each node's container runtime and deploy the DaemonSet. Containers are updated by loading a new image and rolling out its versioned tag. The updater inside the agent is disabled for this deployment.
 
 ### Check that it worked
 

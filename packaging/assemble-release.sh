@@ -54,7 +54,7 @@ sh "$HERE/packaging/build-deb.sh" "$OUT/dist" arm64 "$OUT/agents/garrett-linux-a
 sh "$HERE/packaging/make-apt-repo.sh" "$OUT/dist" "$OUT/site"
 # The program files by themselves: what an installed agent downloads when it updates itself.
 for name in $NAMES; do cp "$OUT/agents/$name" "$OUT/dist/$name"; done
-sed 's/\r$//' "$HERE/deploy/kubernetes-daemonset.yaml" > "$OUT/dist/kubernetes-daemonset.yaml"
+python3 -B "$HERE/deploy/render-kubernetes.py" > "$OUT/dist/kubernetes-daemonset.yaml"
 # The service's optional memory engine: the newest neuron-db release, packed into the service bundles.
 (cd "$HERE/server" && ONNXRUNTIME_NODE_INSTALL=skip npm install --omit=dev --no-audit --no-fund >/dev/null)
 python3 -B "$HERE/packaging/build-release.py" "$OUT/dist" --agents "$OUT/agents" --installers "$OUT/installers" --node "$OUT/node" --model "$OUT/model" --all
