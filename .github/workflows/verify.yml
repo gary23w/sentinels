@@ -223,9 +223,11 @@ jobs:
           cargo test --manifest-path rust/Cargo.toml --release --locked --test live -- --ignored --nocapture --exact live_user_shell
           if ($LASTEXITCODE -ne 0) { throw 'the live user shell check failed' }
 
-          $live = @(Get-ChildItem -LiteralPath rust/target/release/deps -Filter 'live-*.exe' -File)
+          # Cargo says where it put the test program: the folder differs between its versions.
+          $live = @(cargo test --manifest-path rust/Cargo.toml --release --locked --test live --no-run --message-format=json |
+            ForEach-Object { $_ | ConvertFrom-Json } | Where-Object { $_.reason -eq 'compiler-artifact' -and $_.target.name -eq 'live' -and $_.executable })
           if ($live.Count -ne 1) { throw 'expected one Windows live test binary' }
-          $livePath = $live[0].FullName
+          $livePath = $live[0].executable
           if ((& $livePath --list) -notcontains 'live_system_shell: test') { throw 'the SYSTEM check was not built' }
 
           $name = 'GarrettVerifySystemShell'
