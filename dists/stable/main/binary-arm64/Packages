@@ -1,18 +1,18 @@
 Package: garrett
 Architecture: arm64
-Version: 1.9.7
+Version: 1.9.8
 Priority: optional
 Section: admin
 Maintainer: sentinels <noreply@sentinels.invalid>
 Installed-Size: 4108
 Depends: iproute2
 Recommends: nftables
-Filename: pool/main/garrett_1.9.7_arm64.deb
-Size: 1579028
-MD5sum: b78956bbd039d9c1704e95d757b3e21f
-SHA1: 6b361af5848692754ec946fd818a4673cec6d71d
-SHA256: 6052cdc472f1f5efe2490344ae78ec7c3f4d310100b56baa49586b5e8e5a7fb5
-SHA512: ebeae8ea941f27bf647b6b8599972645e940c33820ffb0e01890721911806abc6b7fcffb431323c0f133850b729f76f7f9a5f8667cdf81c85fafc1182b8a9296
+Filename: pool/main/garrett_1.9.8_arm64.deb
+Size: 1579704
+MD5sum: cea8871ff4d31f49147ea10308d59526
+SHA1: e786fbfc181639cb2ccb4024d0754426f77dd233
+SHA256: 9c3c26202cccb5238fff959954d3e70440313153bbaa971b31d50439c0fb2155
+SHA512: e8f55b8c2ec5082327ebd5431fd6b728a26909aabf17f60b601cb893db7a04ccf183b95fb55473680c5526817b1b4cd191c5f42e2c302662b594fd80f87f819c
 Homepage: https://github.com/gary23w/sentinels
 Description: sentinels agent: host intrusion sentinel that stops what it catches
  garrett, the agent of sentinels, watches this machine's running programs and
@@ -25,19 +25,19 @@ Description: sentinels agent: host intrusion sentinel that stops what it catches
 
 Package: sentinels
 Architecture: all
-Version: 1.9.7
+Version: 1.9.8
 Priority: optional
 Section: metapackages
 Source: garrett
 Maintainer: sentinels <noreply@sentinels.invalid>
 Installed-Size: 16
-Depends: garrett (>= 1.9.7)
-Filename: pool/main/sentinels_1.9.7_all.deb
-Size: 10004
-MD5sum: a44f9c21dcb90c39573cb0fc210b12ca
-SHA1: 4de6464fd060089d75d8e9cec8d5d3f0d27de3f5
-SHA256: 1dec08009c24bf5104583c07802af102cca4002d5f447375885ccc01d73019fa
-SHA512: 91bfef6d4ecc5dfdf66710f1f18a4c6a8e03c1ef797a618ba3dffba04cc069a55c59e037d107b0bc33000de020562eaac91b2c8b895359450bfa41629f63a091
+Depends: garrett (>= 1.9.8)
+Filename: pool/main/sentinels_1.9.8_all.deb
+Size: 10088
+MD5sum: 8181b8815ca1b9d7e9b4f95033296808
+SHA1: 87fbcc136b8c54b42507da7c1b8f8c6d0bf6ecdc
+SHA256: 13cb12159867d3d3133f20726b1f3980e4f83b4300e1e0d15823ba2dcfddf3be
+SHA512: d1d60c833c274e85c07a8224f26131995721b7b52dd5c823c7189b00bd199aa77f77d7b19f822c18fbb38423cd93ba32d6db56b7c85078845557f996ea9cf988
 Homepage: https://github.com/gary23w/sentinels
 Description: sentinels host intrusion detection and response (installs garrett)
  sentinels is open-source host intrusion detection and response. Its agent,
