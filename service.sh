@@ -17,10 +17,10 @@ set -eu
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 export PATH
 BASE=${GARRETT_BASE:-https://gary23w.github.io/sentinels}
-RELEASE_VERSION='1.9.6'
+RELEASE_VERSION='1.9.7'
 RELEASE=${GARRETT_RELEASE:-https://github.com/gary23w/sentinels/releases/download/v$RELEASE_VERSION}
-SENTINELS_SHA_x86_64='20e28daef4159f655cefc81184b492daca52372a130de833ebe744c11026ae7e'
-SENTINELS_SHA_aarch64='953a44763ff689be3c340a9736a5b00d62a574e22833908dce6d0ec7a24a42d5'
+SENTINELS_SHA_x86_64='5792073a8ba2080673c767c8bd9965444f25605947f7f556141b87e2a2bc7f01'
+SENTINELS_SHA_aarch64='38168654c13be4c57f4a785d12d7075b8edbb9d5e48621c54b1d5b9821cfca6d'
 [ "$(id -u)" = 0 ] || { echo "Run this as root (put sudo before sh)." >&2; exit 1; }
 [ "$(uname -s)" = Linux ] || { echo "This installer covers Linux. On Windows use service.ps1; elsewhere see serve.mjs in the repository." >&2; exit 1; }
 case "$(uname -m)" in

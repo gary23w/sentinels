@@ -22,12 +22,12 @@ export PATH
 BASE=${GARRETT_BASE:-https://gary23w.github.io/sentinels}
 # The release build updates these bundle hashes before publishing install.sh. The apt key is
 # pinned separately so a replacement signing key on the download site cannot authorize a package.
-LINUX_X86_SHA='99494cdc2891faac38c98729cf9aeb4deb0530819d0aff2e37f06a44f619c9e8'
-LINUX_ARM64_SHA='b2eac2d98e55fc0210f89bf008e39c5f842baab39ec130a050375cd1c0dba282'
-LINUX_ARMV7_SHA='4134d3e703dd5bcfc567778ae08026281620b3d7d8d85e0b904d04041e1cd05f'
-MACOS_SHA='0b15a0c14fd342ade87c4c8545b8717f333a48c67310c5acfd4cedaa2a65879a'
+LINUX_X86_SHA='54adc715f8948e03eee6f128e40377046f4c6209474bcb820a22bd0850e7fdfc'
+LINUX_ARM64_SHA='7b3990ac7f530fcd8d72e291753cced7bb5f4e094cf3426d041702a99aef4488'
+LINUX_ARMV7_SHA='7ccb1a81dfd24a85e6c1da5135c058027d4c1e194092abca32a26f365bd87fb5'
+MACOS_SHA='b5818ba5857fc10c206fc95367d0cdabeccd60abe20f311f423c14e4367debb6'
 APT_KEY_SHA='1f298d4106a58461a4a16d8976db87e8c5f581a20df180de1f69b73f1a69fa9d'
-RELEASE_VERSION='1.9.6'
+RELEASE_VERSION='1.9.7'
 SERVER=""; KEY=""; MODE=""; LABEL=""
 while [ $# -gt 0 ]; do
   case "$1" in

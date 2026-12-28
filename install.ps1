@@ -5,7 +5,7 @@
 # The release build updates the pinned bundle hash below before publishing this script.
 $ErrorActionPreference = 'Stop'
 if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'Run this from an elevated PowerShell.' }
-$pinnedWindowsZip = 'c49d109df8d5f55576519cf103c73ec425e546984ac5b97b3003ff9583d8e845'
+$pinnedWindowsZip = 'ae379bb5af7c24aca25b36acd3e1f2f247a65128226619bd8828146e37e487ea'
 $base = if ($env:GARRETT_BASE) { $env:GARRETT_BASE } else { 'https://gary23w.github.io/sentinels' }
 $releaseUri = $null
 if (-not [Uri]::TryCreate($base, [UriKind]::Absolute, [ref]$releaseUri) -or $releaseUri.Scheme -cne 'https' -or -not $releaseUri.Host -or $releaseUri.UserInfo -or $releaseUri.Query -or $releaseUri.Fragment) { throw 'The release site must be an HTTPS address without credentials or a query.' }
