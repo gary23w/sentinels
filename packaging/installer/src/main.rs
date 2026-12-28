@@ -22,6 +22,7 @@ use std::path::{Path, PathBuf};
 use std::process::{self, Command};
 
 const MAGIC: &[u8; 24] = b"GARRETT-SENTINELS-PAYL01";
+const TEMPORARY_ATTEMPTS: usize = 128;
 
 fn fail(message: &str) -> ! {
     eprintln!("{}", message);
@@ -147,18 +148,58 @@ fn extract(bytes: &[u8], into: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// The base must already be trusted. Public PID/counter names are collision labels,
+/// not secrets: exclusive creation establishes ownership without reusing any path.
+fn private_temporary_folder(base: &Path) -> io::Result<PathBuf> {
+    for attempt in 0..TEMPORARY_ATTEMPTS {
+        let folder = base.join(format!("garrett-sentinels-{}-{}", process::id(), attempt));
+        #[cfg(unix)]
+        let mut builder = fs::DirBuilder::new();
+        #[cfg(not(unix))]
+        let builder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        match builder.create(&folder) {
+            Ok(()) => return Ok(folder),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    Err(io::Error::new(io::ErrorKind::AlreadyExists, "Every temporary directory candidate already exists."))
+}
+
+#[cfg(unix)]
+fn trusted_temp_component(owner: u32, mode: u32, directory: bool) -> bool {
+    directory && owner == 0 && (mode & 0o022 == 0 || mode & 0o1000 != 0)
+}
+
+#[cfg(unix)]
+fn trusted_unix_temp_base(base: &Path) -> io::Result<PathBuf> {
+    use std::os::unix::fs::MetadataExt;
+    // Resolve macOS's /tmp -> /private/tmp alias before checking the actual hierarchy.
+    let resolved = fs::canonicalize(base)?;
+    for component in resolved.ancestors() {
+        let metadata = fs::symlink_metadata(component)?;
+        if !trusted_temp_component(metadata.uid(), metadata.mode(), metadata.is_dir()) {
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "The system temporary directory hierarchy is not root-controlled."));
+        }
+    }
+    Ok(resolved)
+}
+
 fn temporary_folder() -> io::Result<PathBuf> {
-    let folder = env::temp_dir().join(format!("garrett-sentinels-{}", process::id()));
-    if folder.exists() {
-        fs::remove_dir_all(&folder)?;
-    }
-    fs::create_dir_all(&folder)?;
+    // Preserve a configured temporary volume only when its canonical hierarchy is
+    // trusted. Root-owned sticky system temp directories protect our new child too.
     #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&folder, fs::Permissions::from_mode(0o700))?;
-    }
-    Ok(folder)
+    let base = trusted_unix_temp_base(&env::temp_dir())?;
+    // Windows inherits the OS-selected temporary base's ACLs. Exclusive creation
+    // does not authenticate an arbitrary parent directory or establish a UAC boundary.
+    #[cfg(not(unix))]
+    let base = env::temp_dir();
+    private_temporary_folder(&base)
 }
 
 #[cfg(unix)]
@@ -251,6 +292,189 @@ mod tests {
     use super::*;
     use std::io::Cursor;
 
+    struct TestFolder(PathBuf);
+    impl TestFolder {
+        fn new() -> Self {
+            Self(temporary_folder().expect("allocate exclusive test directory"))
+        }
+    }
+    impl Drop for TestFolder {
+        fn drop(&mut self) {
+            fs::remove_dir_all(&self.0).expect("remove only the test's own directory");
+        }
+    }
+
+    #[test]
+    fn existing_directories_and_their_files_are_never_reused_or_removed() {
+        let base = TestFolder::new();
+        let first = private_temporary_folder(&base.0).unwrap();
+        fs::write(first.join("keep"), b"existing contents").unwrap();
+        let second = private_temporary_folder(&base.0).unwrap();
+        assert_ne!(first, second);
+        assert_eq!(fs::read(first.join("keep")).unwrap(), b"existing contents");
+    }
+
+    #[test]
+    fn existing_files_are_preserved_as_collisions() {
+        let base = TestFolder::new();
+        let first = private_temporary_folder(&base.0).unwrap();
+        fs::remove_dir(&first).unwrap();
+        fs::write(&first, b"not a directory").unwrap();
+        let second = private_temporary_folder(&base.0).unwrap();
+        assert_ne!(first, second);
+        assert_eq!(fs::read(first).unwrap(), b"not a directory");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn existing_symlinks_and_their_targets_are_left_alone() {
+        use std::os::unix::fs::symlink;
+        let base = TestFolder::new();
+        let first = private_temporary_folder(&base.0).unwrap();
+        fs::remove_dir(&first).unwrap();
+        let target = base.0.join("symlink-target");
+        fs::create_dir(&target).unwrap();
+        fs::write(target.join("keep"), b"target contents").unwrap();
+        symlink(&target, &first).unwrap();
+        let second = private_temporary_folder(&base.0).unwrap();
+        assert_ne!(first, second);
+        assert!(fs::symlink_metadata(first).unwrap().file_type().is_symlink());
+        assert_eq!(fs::read(target.join("keep")).unwrap(), b"target contents");
+    }
+
+    #[test]
+    fn collision_exhaustion_is_bounded_and_preserves_every_existing_path() {
+        let base = TestFolder::new();
+        let mut existing = Vec::new();
+        for _ in 0..TEMPORARY_ATTEMPTS {
+            let path = private_temporary_folder(&base.0).unwrap();
+            fs::write(path.join("keep"), b"preserve").unwrap();
+            existing.push(path);
+        }
+        assert_eq!(private_temporary_folder(&base.0).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        for path in existing {
+            assert_eq!(fs::read(path.join("keep")).unwrap(), b"preserve");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn collision_exhaustion_preserves_symlinks_and_files_too() {
+        use std::os::unix::fs::symlink;
+        let base = TestFolder::new();
+        let target = base.0.join("target");
+        fs::create_dir(&target).unwrap();
+        fs::write(target.join("keep"), b"target contents").unwrap();
+        let mut existing = Vec::new();
+        for index in 0..TEMPORARY_ATTEMPTS {
+            let path = private_temporary_folder(&base.0).unwrap();
+            fs::remove_dir(&path).unwrap();
+            if index % 2 == 0 { symlink(&target, &path).unwrap(); }
+            else { fs::write(&path, b"existing file").unwrap(); }
+            existing.push(path);
+        }
+        assert_eq!(private_temporary_folder(&base.0).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        for (index, path) in existing.into_iter().enumerate() {
+            if index % 2 == 0 { assert_eq!(fs::read_link(path).unwrap(), target); }
+            else { assert_eq!(fs::read(path).unwrap(), b"existing file"); }
+        }
+        assert_eq!(fs::read(target.join("keep")).unwrap(), b"target contents");
+    }
+
+    #[test]
+    fn concurrent_allocations_get_distinct_new_directories() {
+        use std::collections::BTreeSet;
+        use std::sync::{Arc, Barrier};
+        let base = TestFolder::new();
+        let barrier = Arc::new(Barrier::new(8));
+        let threads: Vec<_> = (0..8).map(|_| {
+            let path = base.0.clone();
+            let barrier = barrier.clone();
+            std::thread::spawn(move || { barrier.wait(); private_temporary_folder(&path).unwrap() })
+        }).collect();
+        let paths: BTreeSet<_> = threads.into_iter().map(|thread| thread.join().unwrap()).collect();
+        assert_eq!(paths.len(), 8);
+        assert!(paths.iter().all(|path| path.is_dir()));
+    }
+
+    #[test]
+    fn non_collision_errors_are_returned_without_creating_the_base() {
+        let base = TestFolder::new();
+        let absent = base.0.join("not-created");
+        assert_eq!(private_temporary_folder(&absent).unwrap_err().kind(), io::ErrorKind::NotFound);
+        assert!(!absent.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn writable_or_foreign_temporary_ancestors_are_refused() {
+        assert!(trusted_temp_component(0, 0o755, true));
+        assert!(trusted_temp_component(0, 0o1777, true));
+        assert!(!trusted_temp_component(0, 0o777, true));
+        assert!(!trusted_temp_component(0, 0o775, true));
+        assert!(!trusted_temp_component(1000, 0o700, true));
+        assert!(!trusted_temp_component(1000, 0o1777, true));
+        assert!(!trusted_temp_component(0, 0o1777, false));
+        let base = TestFolder::new();
+        use std::os::unix::fs::PermissionsExt;
+        let unsafe_child = base.0.join("unsafe");
+        fs::create_dir(&unsafe_child).unwrap();
+        fs::set_permissions(&unsafe_child, fs::Permissions::from_mode(0o777)).unwrap();
+        assert_eq!(trusted_unix_temp_base(&unsafe_child).unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn new_unix_directory_is_private_with_a_permissive_umask() {
+        if env::var_os("GARRETT_TEMP_MODE_CHILD").is_none() {
+            let output = Command::new("/bin/sh").args(["-c", "umask 000; exec \"$@\"", "garrett-mode-test"])
+                .arg(env::current_exe().unwrap()).args(["--exact", "tests::new_unix_directory_is_private_with_a_permissive_umask", "--test-threads=1"])
+                .env("GARRETT_TEMP_MODE_CHILD", "1").output().unwrap();
+            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+            return;
+        }
+        use std::os::unix::fs::PermissionsExt;
+        let folder = TestFolder::new();
+        assert_eq!(fs::metadata(&folder.0).unwrap().permissions().mode() & 0o777, 0o700);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_production_allocation_uses_a_trusted_configured_tmpdir() {
+        if env::var_os("GARRETT_TEMP_BASE_CHILD").is_none() {
+            let base = TestFolder::new();
+            // Nonroot test runners cannot make a root-owned fixture. /var/tmp is
+            // the other standard root-owned sticky temporary base on Linux/macOS.
+            let configured = if trusted_unix_temp_base(&base.0).is_ok() { base.0.clone() }
+                else { trusted_unix_temp_base(Path::new("/var/tmp")).unwrap() };
+            let expected = fs::canonicalize(&configured).unwrap();
+            let output = Command::new(env::current_exe().unwrap()).args(["--exact", "tests::unix_production_allocation_uses_a_trusted_configured_tmpdir", "--test-threads=1"])
+                .env("GARRETT_TEMP_BASE_CHILD", "1").env("TMPDIR", configured).env("GARRETT_EXPECTED_TEMP_BASE", expected).output().unwrap();
+            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+            return;
+        }
+        let folder = TestFolder::new();
+        assert_eq!(folder.0.parent().unwrap(), PathBuf::from(env::var_os("GARRETT_EXPECTED_TEMP_BASE").unwrap()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_production_allocation_rejects_an_untrusted_tmpdir() {
+        if env::var_os("GARRETT_UNTRUSTED_TEMP_CHILD").is_none() {
+            use std::os::unix::fs::PermissionsExt;
+            let base = TestFolder::new();
+            let untrusted = base.0.join("untrusted");
+            fs::create_dir(&untrusted).unwrap();
+            fs::set_permissions(&untrusted, fs::Permissions::from_mode(0o777)).unwrap();
+            let output = Command::new(env::current_exe().unwrap()).args(["--exact", "tests::unix_production_allocation_rejects_an_untrusted_tmpdir", "--test-threads=1"])
+                .env("GARRETT_UNTRUSTED_TEMP_CHILD", "1").env("TMPDIR", &untrusted).output().unwrap();
+            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+            assert_eq!(fs::read_dir(untrusted).unwrap().count(), 0);
+            return;
+        }
+        assert_eq!(temporary_folder().unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+    }
+
     /// A file shaped like the Windows stub: a DOS header pointing at a PE32+ header, whose fifth data directory
     /// names the certificate table as a file offset and a size, in the 512 bytes a program's headers take.
     fn windows_stub(certificate_table: Option<(u32, u32)>) -> Vec<u8> {
@@ -318,13 +542,12 @@ mod tests {
             signed.resize(start as usize, 0);
             signed.extend_from_slice(table);
             assert_eq!(found_in(&signed), Some(payload.clone()), "with {} bytes of padding", padding);
-            let into = env::temp_dir().join(format!("garrett-installer-test-{}-{}", process::id(), padding));
-            let _ = fs::remove_dir_all(&into);
-            fs::create_dir_all(&into).unwrap();
+            let temporary = TestFolder::new();
+            let into = temporary.0.join(format!("extract-{}", padding));
+            fs::create_dir(&into).unwrap();
             extract(&found_in(&signed).unwrap(), &into).unwrap();
             assert_eq!(fs::read(into.join("garrett-service").join("LICENSE")).unwrap(), b"MIT");
             assert_eq!(fs::read(into.join("garrett-service").join("agent").join("garrett.exe")).unwrap(), agent);
-            fs::remove_dir_all(&into).unwrap();
         }
     }
 }

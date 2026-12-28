@@ -1,3 +1,12 @@
+garrett (1.9.6) stable; urgency=high
+
+  * Allocate private installer folders atomically and leave pre-existing
+    temporary directories and symbolic links untouched.
+  * Include the reviewed containment, operator authority and model admission
+    repairs from the 1.9.5 source release.
+
+ -- Garrett Stimpson <61893883+gary23w@users.noreply.github.com>  Mon, 28 Dec 2026 16:00:00 +0000
+
 garrett (1.9.5) stable; urgency=high
 
   * Require operator-confirmed authority for shared destinations and learned
