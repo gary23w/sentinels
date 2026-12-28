@@ -33,6 +33,13 @@ CREATE TABLE IF NOT EXISTS cases (
   UNIQUE(device_id, case_key)
 );
 CREATE INDEX IF NOT EXISTS cases_open ON cases(state, last_seen_at);
+-- A single atomic allowance covers every automatic model request for a device, including advice.
+-- Reapplying this schema adds the table to existing deployments without altering their device rows.
+CREATE TABLE IF NOT EXISTS model_budget (
+  device_id TEXT PRIMARY KEY REFERENCES devices(id),
+  day INTEGER NOT NULL,
+  calls INTEGER NOT NULL
+);
 -- Addresses one machine was attacked through, shared with every other machine for a week.
 CREATE TABLE IF NOT EXISTS fleet_indicators (
   address TEXT PRIMARY KEY,
@@ -61,6 +68,7 @@ CREATE TABLE IF NOT EXISTS audit (
   action TEXT NOT NULL,
   detail TEXT NOT NULL DEFAULT ''
 );
+CREATE INDEX IF NOT EXISTS audit_case_action ON audit(detail, actor, action);
 -- Marks of requests seen by edge systems that cannot run the agent (see src/edge.mjs). Kept for fifteen minutes.
 -- No request text is ever stored here: values are labels and short marks.
 CREATE TABLE IF NOT EXISTS edge_marks (

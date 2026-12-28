@@ -15,7 +15,8 @@ use windows_sys::Win32::Security::Authorization::{
     SDDL_REVISION_1, SE_FILE_OBJECT,
 };
 use windows_sys::Win32::Security::{
-    GetSecurityDescriptorDacl, GetTokenInformation, TokenUser, DACL_SECURITY_INFORMATION,
+    GetSecurityDescriptorDacl, GetTokenInformation, GetAclInformation, GetAce, AclSizeInformation,
+    ACL_SIZE_INFORMATION, ACE_HEADER, ACCESS_ALLOWED_ACE, TokenUser, DACL_SECURITY_INFORMATION,
     OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, PSID, TOKEN_ELEVATION,
     TOKEN_QUERY, TOKEN_USER, TokenElevation,
 };
@@ -253,6 +254,68 @@ pub fn check_path(path: &Path) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+/// Read-only identity check for a protected installed executable and its ancestors. It never changes an ACL.
+pub(crate) fn trusted_program_path(path: &Path) -> io::Result<()> {
+    if program_path_identity(path)? { Ok(()) } else {
+        Err(io::Error::new(io::ErrorKind::PermissionDenied, "program path is not an administrator-controlled identity"))
+    }
+}
+
+/// Ok(false) is observed untrusted authority; Err is an unreadable/unsupported identity, never permission.
+pub(crate) fn program_path_identity(path: &Path) -> io::Result<bool> {
+    let unreadable = || io::Error::new(io::ErrorKind::InvalidData, "program path ACL could not be interpreted");
+    let raw = unsafe { CreateFileW(wide(path.as_os_str()).as_ptr(), FILE_READ_ATTRIBUTES | READ_CONTROL,
+        FILE_SHARE_READ | FILE_SHARE_WRITE, null(), OPEN_EXISTING,
+        FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, null_mut()) };
+    if raw == INVALID_HANDLE_VALUE { return Err(io::Error::last_os_error()); }
+    let handle = Handle(raw);
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    if unsafe { GetFileInformationByHandle(handle.0, &mut info) } == 0 { return Err(io::Error::last_os_error()); }
+    if info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 { return Ok(false); }
+    let mut owner = null_mut();
+    let mut dacl = null_mut();
+    let mut descriptor = null_mut();
+    let status = unsafe { GetSecurityInfo(handle.0, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+        &mut owner, null_mut(), &mut dacl, null_mut(), &mut descriptor) };
+    if status != 0 { return Err(io::Error::from_raw_os_error(status as i32)); }
+    let _descriptor = LocalMemory(descriptor);
+    let trusted_sid = |sid: &str| matches!(sid, "S-1-5-18" | "S-1-5-32-544" |
+        "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"); // Windows Modules Installer
+    if !trusted_sid(&sid_string(owner)?) || dacl.is_null() { return Ok(false); }
+    let mut size = ACL_SIZE_INFORMATION::default();
+    if unsafe { GetAclInformation(dacl, (&mut size as *mut ACL_SIZE_INFORMATION).cast(),
+        std::mem::size_of::<ACL_SIZE_INFORMATION>() as u32, AclSizeInformation) } == 0 { return Err(io::Error::last_os_error()); }
+    let directory = info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0;
+    // Creating a sibling in an ancestor is harmless; replacing/removing an existing child or changing its ACL is not.
+    let write_mask = 0x1000_0000u32 | 0x4000_0000 | 0x0001_0000 | 0x0004_0000 | 0x0008_0000
+        | if directory { 0x0000_0040 } else { 0x0000_0006 };
+    for index in 0..size.AceCount {
+        let mut raw = null_mut();
+        if unsafe { GetAce(dacl, index, &mut raw) } == 0 || raw.is_null() { return Err(io::Error::last_os_error()); }
+        let header = unsafe { &*raw.cast::<ACE_HEADER>() };
+        if header.AceFlags & 0x08 != 0 || header.AceType == 1 { continue; } // inherit-only and deny ACEs grant no authority
+        if header.AceType != 0 || usize::from(header.AceSize) < std::mem::size_of::<ACCESS_ALLOWED_ACE>() { return Err(unreadable()); }
+        let allowed = unsafe { &*raw.cast::<ACCESS_ALLOWED_ACE>() };
+        if allowed.Mask & write_mask != 0 {
+            let sid = (&allowed.SidStart as *const u32).cast_mut().cast();
+            if !trusted_sid(&sid_string(sid)?) { return Ok(false); }
+        }
+    }
+    Ok(true)
+}
+
+#[cfg(test)]
+#[test]
+fn a_known_untrusted_file_is_distinct_from_an_unreadable_identity() {
+    let path = std::env::temp_dir().join(format!("garrett-identity-{}-{}", std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::write(&path, b"synthetic untrusted file").unwrap();
+    let identity = program_path_identity(&path);
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(identity.unwrap(), false, "a writable user file is definitive untrusted authority");
+    assert!(program_path_identity(&path).is_err(), "missing metadata is unknown authority");
 }
 
 pub fn protect_path(path: &Path) -> io::Result<()> {

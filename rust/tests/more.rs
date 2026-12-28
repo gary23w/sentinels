@@ -19,6 +19,11 @@ struct Machine {
 }
 
 impl Sensor for Machine {
+    fn system_process(&self, _proc: &Proc) -> bool { false }
+    fn trusted_program(&self, proc: &Proc) -> bool {
+        // These are installed identities in the scripted machine, independent of the test runner's OS/files.
+        proc.path.starts_with("/usr/") || proc.path.to_lowercase().starts_with("c:\\windows\\")
+    }
     fn system(&self) -> &str {
         if self.windows { "windows" } else { "linux" }
     }

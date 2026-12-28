@@ -27,10 +27,9 @@ import { bodyJson, fail, json, now, randomToken, sameSecret, seal, sha256, text,
 // paused. It cannot name a process or run anything on a device.
 export const PROTOCOL = 'sentinel-v1';
 const PLATFORMS = ['windows', 'macos', 'linux', 'freebsd'], MAX_CASES = 8, MAX_CASES_PER_DEVICE = 60;
-// What one machine can set off by itself in a day, whatever it reports: addresses added to the shared list, and
-// questions put to the decision model. A machine an intruder controls holds a valid credential, so neither may
-// be unlimited. An operator's own verdict is not limited this way.
-const DEVICE_SHARES_A_DAY = 8, DECISIONS_A_DAY = 12, FLEET_MAX = 300;
+// A device credential cannot authorize cross-device enforcement. Automatic model work also needs persisted
+// admission; operators' deliberate reviews are not limited this way.
+const DECISIONS_A_DAY = 12;
 // What an agent may do about a hostile program. kill: end it at once (the default). pause: freeze it and wait
 // for an operator. decide: freeze it and let the decision model say stop, release or hold. report: nothing.
 // An agent gets the lower of what it asked for and what RESPONSE_MODE allows. With no RESPONSE_MODE set, a
@@ -128,18 +127,14 @@ function meshOf(input) {
     if (/^[a-z_]{3,24}$/.test(key) && (typeof value === 'boolean' || whole(value, 0, 1e6) || text(value, 16))) coverage[key] = value;
   return { addresses, peers, coverage };
 }
-// An address a stopped or confirmed attack called out to is shared with every machine for a week. Left out:
+// An address an operator confirmed is shared with every machine for a week. Left out:
 // addresses on your own network, and addresses many sites share: those the watchlist knows, those the machine
 // marked as currently answering for a watched host ("~" names, see the agent's score.rs), and those in the
 // networks content delivery services publish as theirs.
-// deviceId is given when the machine itself reported the stop: those additions are limited per machine per day.
-async function promote(env, caseId, detail, why, deviceId = null) {
-  let room = deviceId ? DEVICE_SHARES_A_DAY - (await env.DB.prepare('SELECT COUNT(*) AS n FROM fleet_indicators f JOIN cases c ON c.id=f.case_id WHERE c.device_id=? AND f.added_at>?').bind(deviceId, now() - 86400).first()).n : Infinity;
+async function promote(env, caseId, detail, why) {
   for (const remote of detail?.remotes || []) {
     if (remote.direction !== 'out' || !IP.test(remote.address) || privateAddress(remote.address) || Object.hasOwn(watchMap(env), remote.address)) continue;
     if ((remote.names || []).some(name => String(name).startsWith('~')) || sharedAddress(remote.address)) continue;
-    if (room <= 0 || deviceId && (await env.DB.prepare('SELECT COUNT(*) AS n FROM fleet_indicators WHERE expires_at>?').bind(now()).first()).n >= FLEET_MAX) break;
-    room--;
     await env.DB.prepare('INSERT INTO fleet_indicators(address,reason,case_id,added_at,expires_at) VALUES(?,?,?,?,?) ON CONFLICT(address) DO UPDATE SET reason=excluded.reason,case_id=excluded.case_id,expires_at=excluded.expires_at')
       .bind(remote.address, why, caseId, now(), now() + 7 * 86400).run();
   }
@@ -194,6 +189,9 @@ async function coverage(env) {
 // The pulse is answered from memory with no database work, so news still reaches a very large fleet in minutes.
 // A case is always reported at once, whatever the interval.
 const STATE_SECONDS = 20, shared = new WeakMap();
+// Older deployments also stored device/model-only promotions. Do not enforce those retained observations.
+const CONFIRMED_INDICATOR = `(f.case_id IS NULL OR EXISTS (SELECT 1 FROM audit a WHERE a.detail=f.case_id AND a.actor='operator' AND a.action IN ('case_confirm','case_stop')
+  AND NOT EXISTS (SELECT 1 FROM audit b WHERE b.detail=a.detail AND b.actor='operator' AND b.action IN ('case_trust','case_release','case_reopen') AND b.id>a.id)))`;
 const clamp = (value, low, high) => Math.max(low, Math.min(high, value));
 const positive = (value, fallback) => Number(value) > 0 ? Number(value) : fallback;
 export function invalidate(env) { const held = shared.get(env.DB); if (held) held.at = 0; }
@@ -205,7 +203,7 @@ export async function fleetState(env, ctx) {
 }
 async function readState(env, ctx) {
   const stamp = now(), learned = await currentPolicy(env);
-  const rows = await env.DB.prepare('SELECT address,reason FROM fleet_indicators WHERE expires_at>? ORDER BY added_at DESC LIMIT 300').bind(stamp).all();
+  const rows = await env.DB.prepare('SELECT f.address,f.reason FROM fleet_indicators f WHERE f.expires_at>? AND ' + CONFIRMED_INDICATOR + ' ORDER BY f.added_at DESC LIMIT 300').bind(stamp).all();
   // Machines an operator confirmed an attack on in the last day: a connection from one of them to another machine
   // is how an intruder spreads. A machine's own report names nobody: its addresses are what it says they are, so a
   // machine an intruder controls could otherwise point the whole fleet at any address.
@@ -271,6 +269,7 @@ export async function housekeeping(env, ctx) {
   `).bind(stamp - keep, SILENT_KEY).run();
   await env.DB.prepare('DELETE FROM fleet_indicators WHERE expires_at<?').bind(stamp).run();
   await env.DB.prepare('DELETE FROM audit WHERE at<?').bind(stamp - 90 * 86400).run();
+  await env.DB.prepare('DELETE FROM model_budget WHERE day<?').bind(Math.floor(stamp / 86400) - 2).run();
   if (env.WATCHLIST !== 'off') await refreshWatch(env);
   if (env.TOR_EXITS !== 'off') await refreshExits(env);
   const silent = await silentAgents(env, ctx);
@@ -287,13 +286,32 @@ async function alert(env, payload) {
     await fetch(url.href, { method: 'POST', redirect: 'error', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
   } catch {}
 }
-async function analyzeCase(env, id) {
-  const row = await env.DB.prepare('SELECT c.detail,d.platform FROM cases c JOIN devices d ON d.id=c.device_id WHERE c.id=?').bind(id).first();
+async function modelPermit(env, deviceId) {
+  const setting = env.AUTO_MODEL_CALLS_A_DAY;
+  const configured = typeof setting === 'number' ? setting : typeof setting === 'string' && /^(0|[1-9][0-9]*)$/.test(setting) ? Number(setting) : NaN;
+  const limit = whole(configured, 0, 100000) ? configured : DECISIONS_A_DAY;
+  // A trusted embedding may own admission itself (for example a host with persisted burst limits and caching).
+  if (limit === 0) return true;
+  // Admission and increment are one write: concurrent reports and different Worker instances share the bound.
+  const done = await env.DB.prepare(`INSERT INTO model_budget(device_id,day,calls) VALUES(?,?,1)
+    ON CONFLICT(device_id) DO UPDATE SET day=excluded.day,calls=CASE WHEN model_budget.day=excluded.day THEN model_budget.calls+1 ELSE 1 END
+    WHERE model_budget.day!=excluded.day OR model_budget.calls<?`).bind(deviceId, Math.floor(now() / 86400), limit).run();
+  return !!done.meta?.changes;
+}
+async function analyzeCase(env, id, automatic = false) {
+  const row = await env.DB.prepare('SELECT c.detail,c.analysis,c.device_id,d.platform FROM cases c JOIN devices d ON d.id=c.device_id WHERE c.id=?').bind(id).first();
   if (!row) return null;
+  if (automatic && (!hasModel(env) || !await modelPermit(env, row.device_id))) return null;
   const detail = await unseal(row.detail, env.DATA_KEY);
   let analysis;
   try { analysis = await analyze(env, detail, row.platform, await recallSimilar(env, row.platform, detail)); } catch (error) { analysis = { error: String(error.message || error).slice(0, 200) }; }
-  if (analysis) await env.DB.prepare('UPDATE cases SET analysis=? WHERE id=?').bind(await seal({ ...analysis, at: now() }, env.DATA_KEY), id).run();
+  if (analysis) {
+    let previous = null;
+    try { previous = row.analysis ? await unseal(row.analysis, env.DATA_KEY) : null; } catch {}
+    const decision = previous?.decided ? { decided: previous.decided, reason: previous.reason, decision: previous.decision, decision_at: previous.decision_at || previous.at } : {};
+    // Advice must neither erase decision provenance nor overwrite a decision completed while the model ran.
+    await env.DB.prepare('UPDATE cases SET analysis=? WHERE id=? AND analysis IS ?').bind(await seal({ ...analysis, at: now(), ...decision }, env.DATA_KEY), id, row.analysis).run();
+  }
   return analysis;
 }
 
@@ -301,9 +319,12 @@ async function analyzeCase(env, id) {
 // allows that, it is highly confident, and no locked signal is involved. Anything else is held for an operator.
 // With no model, or none that answers in time, DECISION_FALLBACK decides: "kill" (default) or "hold".
 export async function decideCase(env, id, detail, platform) {
+  const original = await env.DB.prepare('SELECT device_id,state,detail,response,analysis FROM cases WHERE id=?').bind(id).first();
+  if (!original || original.state !== 'open') return 'hold';
   let analysis = null, action = fallbackFor(env) === 'kill' ? 'stop' : 'hold', reason = 'no decision model answered in time';
   if (hasModel(env)) {
-    try { analysis = await Promise.race([analyze(env, detail, platform, await recallSimilar(env, platform, detail), true), new Promise(resolve => setTimeout(() => resolve(null), 8000))]); } catch { analysis = null; }
+    if (!await modelPermit(env, original.device_id)) { action = 'hold'; reason = 'the automatic model allowance is used; an operator decides'; }
+    else try { analysis = await Promise.race([analyze(env, detail, platform, await recallSimilar(env, platform, detail), true), new Promise(resolve => setTimeout(() => resolve(null), 8000))]); } catch { analysis = null; }
     if (analysis) {
       const locked = detail.signals.some(signal => LOCKED.has(signal.id));
       if (analysis.recommendation === 'stop' && analysis.confidence === 'high') { action = 'stop'; reason = 'the decision model recommended stopping it'; }
@@ -311,7 +332,11 @@ export async function decideCase(env, id, detail, platform) {
       else { action = 'hold'; reason = 'the decision model was not sure enough; an operator decides'; }
     }
   }
-  await env.DB.prepare('UPDATE cases SET response=?,analysis=? WHERE id=?').bind(action, await seal({ ...(analysis || {}), decided: action, reason, at: now() }, env.DATA_KEY), id).run();
+  const stamp = now(), decision = { by: analysis ? 'model' : 'fallback', action, at: stamp,
+    ...(analysis ? { confidence: analysis.confidence, recommendation: analysis.recommendation, remotes: detail.remotes || [], signals: detail.signals || [] } : {}) };
+  const written = await env.DB.prepare("UPDATE cases SET response=?,analysis=? WHERE id=? AND state='open' AND detail=? AND response IS ? AND analysis IS ?")
+    .bind(action, await seal({ ...(analysis || {}), decided: action, reason, at: stamp, decision_at: stamp, decision }, env.DATA_KEY), id, original.detail, original.response, original.analysis).run();
+  if (!written.meta?.changes) return 'hold'; // a newer report or operator verdict owns this case now
   await audit(env, analysis ? 'decision-model' : 'fallback', 'case_' + action, id);
   return action;
 }
@@ -371,7 +396,7 @@ async function cloudEvents(request, env, ctx) {
     saved++;
     if (!old || old.state !== 'open' || (old.severity !== 'high' && severity === 'high')) {
       ctx?.waitUntil(alert(env, { text: label + ': a cloud identity ' + why(detail) + '. Nothing was changed by Sentinel; review the case.', title, level, severity, device: label, case_id: id, paused: false, stopped: false, signals: signals.map(signal => signal.id) }));
-      if (hasModel(env)) ctx?.waitUntil(analyzeCase(env, id));
+      if (hasModel(env)) ctx?.waitUntil(analyzeCase(env, id, true));
     }
   }
   return json({ accepted: true, records: input.records.length, saved });
@@ -418,7 +443,7 @@ async function edgeEvents(request, env, ctx) {
     saved++;
     if (!old || old.state !== 'open' || (old.severity !== 'high' && severity === 'high')) {
       ctx?.waitUntil(alert(env, { text: label + ': a visitor ' + why(detail) + '. Nothing was refused by Sentinel; review the case.', title, level, severity, device: label, case_id: id, paused: false, stopped: false, signals: signals.map(signal => signal.id) }));
-      if (hasModel(env)) ctx?.waitUntil(analyzeCase(env, id));
+      if (hasModel(env)) ctx?.waitUntil(analyzeCase(env, id, true));
     }
   }
   return json({ accepted: true, records: input.records.length, saved });
@@ -480,20 +505,29 @@ async function report(request, env, ctx) {
   if (!quiet) await seen.run();
   // The device carried out the operator's decision on a program it had paused.
   for (const result of respond ? results : []) {
-    const row = await env.DB.prepare('SELECT id,detail,response,analysis FROM cases WHERE device_id=? AND case_key=?').bind(device.id, result.key).first();
-    // In decide mode an agent that heard nothing in time ends the program by itself and says so.
-    const unanswered = row && !row.response && result.action === 'stopped' && MODES[level] === 'decide';
-    if (!row || !(unanswered || row.response === 'stop' && result.action === 'stopped' || row.response === 'release' && result.action === 'released')) continue;
+    const row = await env.DB.prepare('SELECT id,state,detail,response,analysis FROM cases WHERE device_id=? AND case_key=?').bind(device.id, result.key).first();
+    if (!row) continue;
     const detail = await unseal(row.detail, env.DATA_KEY);
+    if (!isPaused(detail) || !(row.state === 'open' || row.state === 'trusted' && row.response === 'release')) continue;
+    // In decide mode an agent that heard nothing in time ends the program by itself and says so.
+    const unanswered = row.state === 'open' && !row.response && result.action === 'stopped' && MODES[level] === 'decide' && fallbackFor(env) === 'kill';
+    if (!(unanswered || row.response === 'stop' && result.action === 'stopped' || row.response === 'release' && result.action === 'released')) continue;
     let by = 'operator';
+    let judgement = null;
+    try { judgement = row.analysis ? await unseal(row.analysis, env.DATA_KEY) : null; } catch {}
     if (unanswered) by = 'agent, after no decision arrived in time';
-    else { try { if (row.analysis && (await unseal(row.analysis, env.DATA_KEY)).decided) by = 'decision model'; } catch {} }
+    else if (judgement?.decision?.by === 'model') by = 'decision model';
+    else if (judgement?.decision?.by === 'fallback') by = 'service fallback';
+    else if (judgement?.decided && !judgement.decision) by = 'service decision'; // legacy provenance is not sufficient to arm peers
     detail.outcome = { action: result.action, programs: result.programs, gone: result.gone ?? 0, at: stamp, by, ...(result.cleanup.length ? { cleanup: result.cleanup } : {}) };
     // Only an operator's release marks a program as ours for good; a model's release just closes the case.
-    await env.DB.prepare('UPDATE cases SET response=NULL,state=?,detail=?,last_seen_at=? WHERE id=?').bind(result.action === 'released' && by === 'operator' ? 'trusted' : 'resolved', await seal(detail, env.DATA_KEY), stamp, row.id).run();
-    if (result.action === 'stopped') await promote(env, row.id, detail, 'a program stopped on ' + device.label + ' called out to it', device.id);
+    const written = await env.DB.prepare('UPDATE cases SET response=NULL,state=?,detail=?,last_seen_at=? WHERE id=? AND state=? AND response IS ? AND detail=?')
+      .bind(result.action === 'released' && by === 'operator' ? 'trusted' : 'resolved', await seal(detail, env.DATA_KEY), stamp, row.id, row.state, row.response, row.detail).run();
+    if (!written.meta?.changes) continue;
     // Set and forget: with LEARN_FROM=operators-and-model, a stop the decision model ordered teaches shapes (never weights).
-    if (result.action === 'stopped' && by === 'decision model' && env.LEARN_FROM === 'operators-and-model') { await rememberVerdict(env, device.platform, detail, 'confirmed', 'model'); invalidate(env); }
+    if (result.action === 'stopped' && by === 'decision model' && judgement.decision.action === 'stop' && env.LEARN_FROM === 'operators-and-model') {
+      await rememberVerdict(env, device.platform, { signals: judgement.decision.signals || [] }, 'confirmed', 'model'); invalidate(env);
+    }
     await audit(env, 'device:' + device.id, result.action, row.id);
   }
   let saved = 0;
@@ -533,23 +567,21 @@ async function report(request, env, ctx) {
       .bind(id, device.id, item.key, item.level, severity, title, sealed, stamp, stamp).run();
     saved++;
     invalidate(env);
-    if (stopped) await promote(env, id, item, 'a program stopped on ' + device.label + ' called out to it', device.id);
+    // A device's stop is evidence for its own case, not authority to change scoring or firewalls on its peers.
     // decide mode: the program is frozen on the machine; the model (or the fallback) says what happens to it.
     if (freshPause && MODES[level] === 'decide') {
       // The model is asked once about a case. One it judged in the last day that comes back is held for an operator,
       // and so are a machine's new cases past the day's limit, so a machine cannot have the model asked without end.
       let judged = false;
-      try { const before = old?.analysis ? await unseal(old.analysis, env.DATA_KEY) : null; judged = !!before?.decided && stamp - (before.at || 0) < 86400; } catch {}
-      const today = (await env.DB.prepare('SELECT COUNT(*) AS n FROM cases WHERE device_id=? AND first_seen_at>?').bind(device.id, stamp - 86400).first()).n;
+      try { const before = old?.analysis ? await unseal(old.analysis, env.DATA_KEY) : null; judged = !!before?.decided && stamp - (before.decision_at || before.at || 0) < 86400; } catch {}
       if (judged) { if (old.state !== 'open') await env.DB.prepare("UPDATE cases SET response='hold' WHERE id=?").bind(id).run(); }
-      else if (today > DECISIONS_A_DAY) await env.DB.prepare("UPDATE cases SET response='hold' WHERE id=?").bind(id).run();
       else await decideCase(env, id, item, device.platform);
     }
     const news = !old || old.state !== 'open' || (old.severity !== 'high' && severity === 'high');
     // A clean-up is said every time, even under a case that is still open: what came back and was put away again.
     if (news || cleaned) {
       ctx?.waitUntil(alert(env, { text: device.label + ': Sentinel ' + (stopped ? 'stopped' : paused ? 'paused' : cleaned ? 'cleaned up after' : 'flagged') + ' something that ' + why(item) + '. ' + (stopped ? 'The program was ended on the machine. Review the case, and mark it as yours if it was.' : paused ? 'It is paused, not removed: decide whether to stop it or let it continue.' : cleaned ? 'What it left was put away on the machine. Review the case, and mark it as yours if it was.' : 'Nothing was stopped.'), title, level: item.level, severity, device: device.label, case_id: id, paused, stopped, signals: item.signals.filter(signal => signal.points > 0).map(signal => signal.id) }));
-      if (news && hasModel(env) && !(freshPause && MODES[level] === 'decide')) ctx?.waitUntil(analyzeCase(env, id));
+      if (news && hasModel(env) && !(freshPause && MODES[level] === 'decide')) ctx?.waitUntil(analyzeCase(env, id, true));
     }
   }
   own = own || await ownCases.all();
@@ -587,7 +619,13 @@ async function caseAction(env, id, input) {
   if (['stop', 'release'].includes(action) && !held) fail(409, 'This program is not paused by Sentinel.');
   const response = action === 'stop' ? 'stop' : action === 'release' || action === 'trust' && held ? 'release' : null;
   const state = action === 'trust' ? 'trusted' : response ? 'open' : { confirm: 'resolved', resolve: 'resolved', reopen: 'open' }[action];
-  await env.DB.prepare('UPDATE cases SET state=?,response=? WHERE id=?').bind(state, response, id).run();
+  if (response) {
+    let analysis = {};
+    try { analysis = row.analysis ? await unseal(row.analysis, env.DATA_KEY) : {}; } catch {}
+    const stamp = now();
+    await env.DB.prepare('UPDATE cases SET state=?,response=?,analysis=? WHERE id=?').bind(state, response,
+      await seal({ ...analysis, decided: response, reason: 'an operator decided', at: stamp, decision_at: stamp, decision: { by: 'operator', action: response, at: stamp } }, env.DATA_KEY), id).run();
+  } else await env.DB.prepare('UPDATE cases SET state=?,response=? WHERE id=?').bind(state, response, id).run();
   invalidate(env);
   if (action === 'confirm' || action === 'stop') await promote(env, id, detail, 'an attack confirmed on another of your machines called out to it');
   const verdict = { trust: 'dismissed', release: 'dismissed', confirm: 'confirmed', stop: 'confirmed' }[action];
@@ -657,12 +695,12 @@ async function route(request, env, ctx) {
     if (method === 'POST' && one[2] === 'analyze') { const analysis = await analyzeCase(env, one[1]); return json({ analysis: analysis || null, provider: env.AI_PROVIDER || 'none' }); }
   }
   if (method === 'GET' && path === '/v1/coverage') return json(await coverage(env));
-  if (method === 'GET' && path === '/v1/fleet') { const rows = await env.DB.prepare('SELECT address,reason,case_id,added_at,expires_at FROM fleet_indicators WHERE expires_at>? ORDER BY added_at DESC LIMIT 300').bind(now()).all(); return json({ indicators: rows.results }); }
+   if (method === 'GET' && path === '/v1/fleet') { const rows = await env.DB.prepare('SELECT f.address,f.reason,f.case_id,f.added_at,f.expires_at FROM fleet_indicators f WHERE f.expires_at>? AND ' + CONFIRMED_INDICATOR + ' ORDER BY f.added_at DESC LIMIT 300').bind(now()).all(); return json({ indicators: rows.results }); }
   // An operator's own indicator, or one carried over from another Sentinel service: shared exactly like a learned one.
   if (method === 'POST' && path === '/v1/fleet/add') {
     const input = await bodyJson(request, 1024);
     if (typeof input.address !== 'string' || !IP.test(input.address) || privateAddress(input.address) || text(input.reason ?? '', 120) === null) fail(400, 'Give a public address and an optional reason.');
-    await env.DB.prepare('INSERT INTO fleet_indicators(address,reason,case_id,added_at,expires_at) VALUES(?,?,NULL,?,?) ON CONFLICT(address) DO UPDATE SET reason=excluded.reason,expires_at=excluded.expires_at').bind(input.address, input.reason || 'added by an operator', now(), now() + 7 * 86400).run();
+    await env.DB.prepare('INSERT INTO fleet_indicators(address,reason,case_id,added_at,expires_at) VALUES(?,?,NULL,?,?) ON CONFLICT(address) DO UPDATE SET reason=excluded.reason,case_id=NULL,expires_at=excluded.expires_at').bind(input.address, input.reason || 'added by an operator', now(), now() + 7 * 86400).run();
     invalidate(env); await audit(env, 'operator', 'fleet_indicator_added', input.address);
     return json({ added: true }, 201);
   }

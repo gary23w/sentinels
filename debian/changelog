@@ -1,3 +1,14 @@
+garrett (1.9.5) stable; urgency=high
+
+  * Require operator-confirmed authority for shared destinations and learned
+    patterns, and preserve newer operator decisions during model analysis.
+  * Validate paused acknowledgements and persist automatic model admission.
+  * Verify protected executable identities and keep native critical processes
+    and protected descendants outside containment effects.
+  * Update serde_json to a release containing the published security fixes.
+
+ -- Garrett Stimpson <61893883+gary23w@users.noreply.github.com>  Mon, 28 Dec 2026 14:51:23 +0000
+
 garrett (1.9.4) stable; urgency=medium
 
   * Windows: garrett no longer takes another garrett on the same machine for

@@ -31,11 +31,11 @@
     // "high-confidence" lets the model release a frozen program it is highly confident is ordinary. Left empty,
     // only an operator can release.
     "DECISION_RELEASE": "",
-    // "on" makes machines that may end programs also refuse traffic to and from addresses a stopped or confirmed
-    // attack on another machine called out to. Off by default.
+    // "on" makes machines that may end programs also refuse addresses an operator confirmed.
+    // Device and model stop reports never authorize destinations on another machine. Off by default.
     "FLEET_BLOCK": "",
-    // "operators-and-model" lets a stop the decision model ordered count toward learned signal pairs. Left empty,
-    // only operators' verdicts teach anything.
+    // "operators-and-model" lets model stops supplement signal pairs already confirmed by an operator.
+    // A model alone cannot establish a new fleet pattern. Left empty, only operators' verdicts teach anything.
     "LEARN_FROM": "",
     // "off" stops the service looking up the watched hosts' addresses for agents.
     "WATCHLIST": "",
@@ -56,6 +56,9 @@
     // The self-hosted service comes with a decision model, https://huggingface.co/gary23w/crivo-sentinel-v1; serve it
     // anywhere this Worker can reach over HTTPS and set "decision" with its address below.
     "AI_PROVIDER": "none",
+    // All automatic advice and decisions share this persisted per-device daily allowance (UTC days).
+    // Manual operator reviews remain available. Use 0 only behind an embedding's own admission controls.
+    "AUTO_MODEL_CALLS_A_DAY": "12",
     // Sent as "model" when set. Needed when the model is the AI binding above.
     "AI_MODEL": "",
     // The HTTPS address the request is posted to, exactly as given. Leave it empty to use a binding (AI, or a

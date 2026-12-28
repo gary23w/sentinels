@@ -40,7 +40,7 @@ test('a pair of signals two confirmed attacks share becomes a signal on every ma
   assert.deepEqual((await s.call('POST', '/v1/report', report([]), b.token)).body.shapes, []);
 });
 
-test('the decision model teaches shapes only when the deployment says so, and never weights', async () => {
+test('opt-in model learning supplements operator-confirmed pairs and never establishes a fleet pattern alone', async () => {
   const model = { fetch: async () => new Response(JSON.stringify({ summary: 'A new program in a temporary folder calls home.', technique: 'implant', recommendation: 'stop', confidence: 'high' })) };
   const run = async changes => {
     const s = service({ AI_PROVIDER: 'custom', ANALYST: model, ...changes }), a = await s.enrol('web-01');
@@ -54,9 +54,12 @@ test('the decision model teaches shapes only when the deployment says so, and ne
   const off = await run({});
   assert.deepEqual({ shapes: off.shapes, verdicts: off.verdicts }, { shapes: [], verdicts: 0 });
   const on = await run({ LEARN_FROM: 'operators-and-model' });
-  assert.deepEqual({ by_model: on.confirmed_by_model, policy: on.policy, pairs: on.shapes.length }, { by_model: 3, policy: {}, pairs: 3 });
-  // Two model stops are not enough; three are.
+  assert.deepEqual({ by_model: on.confirmed_by_model, policy: on.policy, pairs: on.shapes.length }, { by_model: 3, policy: {}, pairs: 0 });
+  // Even many model stops cannot establish a pair without a trusted operator seed.
   assert.deepEqual(learnShapes([1, 2].map(() => ({ shape: ['beaconing', 'unusual_port'], verdict: 'confirmed', source: 'model' }))), []);
+  const modelHistory = [1, 2, 3].map(() => ({ shape: ['beaconing', 'unusual_port'], verdict: 'confirmed', source: 'model' }));
+  assert.deepEqual(learnShapes(modelHistory), []);
+  assert.deepEqual(learnShapes([...modelHistory.slice(0, 2), { shape: ['beaconing', 'unusual_port'], verdict: 'confirmed' }]), [['beaconing', 'unusual_port']]);
 });
 
 test('fleet blocking is off unless the deployment turns it on', async () => {
@@ -66,6 +69,9 @@ test('fleet blocking is off unless the deployment turns it on', async () => {
   assert.equal((await off.call('POST', '/v1/report', report([]), a.token)).body.fleet.block, undefined);
   const on = service({ FLEET_BLOCK: 'on' }), b = await on.enrol('web-01'), c = await on.enrol('db-01');
   await on.call('POST', '/v1/report', report(stopped), b.token);
+  assert.deepEqual((await on.call('POST', '/v1/report', report([]), c.token)).body.fleet.block, []);
+  const hit = (await on.call('GET', '/v1/cases', null, ADMIN)).body.cases[0];
+  await on.call('POST', '/v1/cases/' + hit.id + '/action', { action: 'confirm' }, ADMIN);
   assert.deepEqual((await on.call('POST', '/v1/report', report([]), c.token)).body.fleet.block, [ATTACKER]);
   await on.call('POST', '/v1/fleet/remove', { address: ATTACKER }, ADMIN);
   assert.deepEqual((await on.call('POST', '/v1/report', report([]), c.token)).body.fleet.block, []);
