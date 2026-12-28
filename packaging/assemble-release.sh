@@ -74,7 +74,7 @@ python3 -B "$HERE/packaging/pin-release-installers.py" "$OUT/dist/SHA256SUMS" "$
 # The site's front page, and the manual as a page.
 sed "s/@VERSION@/$VERSION/g" "$HERE/packaging/site/index.html" > "$OUT/site/index.html"
 # The site's other pages and the files that help it be found, as they are.
-for name in "$HERE"/packaging/site/*; do case "${name##*/}" in index.html|manual.html) ;; *) cp "$name" "$OUT/site/";; esac; done
+for name in "$HERE"/packaging/site/*; do case "${name##*/}" in index.html|manual.html) ;; *) cp -R "$name" "$OUT/site/";; esac; done
 { sed -n '1,/@MANUAL@/p' "$HERE/packaging/site/manual.html" | sed '$d'; mandoc -T html -O fragment "$HERE/debian/garrett.8"; sed -n '/@MANUAL@/,$p' "$HERE/packaging/site/manual.html" | sed '1d'; } > "$OUT/site/manual.html"
 : > "$OUT/site/.nojekyll"
 rm -rf "$OUT/agents" "$OUT/installers" "$OUT/node" "$OUT/model"
