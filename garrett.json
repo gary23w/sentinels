@@ -1,5 +1,5 @@
 {
-    "version": "1.9.3",
+    "version": "1.9.4",
     "description": "garrett, the agent of sentinels: a host intrusion sentinel that stops what it catches. It runs as SYSTEM, so install it from a PowerShell opened with Run as administrator.",
     "homepage": "https://github.com/gary23w/sentinels",
     "license": "MIT",
@@ -9,8 +9,8 @@
     ],
     "architecture": {
         "64bit": {
-            "url": "https://github.com/gary23w/sentinels/releases/download/v1.9.3/garrett-windows.zip",
-            "hash": "73f0fd7b6f41034e345726bd41f7df3f78e63b077e6ff7e28099c14920eb522b"
+            "url": "https://github.com/gary23w/sentinels/releases/download/v1.9.4/garrett-windows.zip",
+            "hash": "8107c990304c116fe4c319924f0dd73b9ae7412cec29f48ec6f8f37ad91a1123"
         }
     },
     "extract_dir": "garrett",
