@@ -14,8 +14,9 @@ import { now, seal, unseal } from './util.mjs';
 // Shapes: a pair of signals that confirmed attacks share and that no case marked "ours" ever had becomes a
 // signal of its own on every machine (learned_attack_shape, two points). It needs two operator confirmations.
 // With LEARN_FROM set to "operators-and-model", a program the decision model had stopped also counts, and then
-// three confirmations are needed. One case marked "ours" that contains the pair withdraws it. Weights never move
-// on a model's word.
+// three confirmations are needed, including at least one operator confirmation of that pair. A model cannot
+// authenticate device claims well enough to establish a new fleet pattern by itself. One case marked "ours"
+// that contains the pair withdraws it. Weights never move on a model's word.
 export const POLICY_LIMIT = 2, HISTORY_MAX = 500, SHAPES_MAX = 20;
 
 export function shapeOf(detail) {
@@ -28,7 +29,7 @@ export function learnShapes(history) {
     entry[item.verdict === 'dismissed' ? 'dismissed' : item.source === 'model' ? 'model' : 'operator']++;
     pairs.set(key, entry);
   }
-  return [...pairs.values()].filter(entry => entry.dismissed === 0 && (entry.operator >= 2 || entry.model > 0 && entry.operator + entry.model >= 3))
+  return [...pairs.values()].filter(entry => entry.dismissed === 0 && (entry.operator >= 2 || entry.operator >= 1 && entry.model > 0 && entry.operator + entry.model >= 3))
     .sort((a, b) => b.operator + b.model - a.operator - a.model || (a.pair.join() < b.pair.join() ? -1 : 1)).slice(0, SHAPES_MAX).map(entry => entry.pair);
 }
 export function scoreShape(shape, policy = {}) {
@@ -95,7 +96,7 @@ export async function recallSimilar(env, platform, detail) {
   if (!shape.length) return null;
   const state = await load(env);
   const overlap = item => item.shape.filter(id => shape.includes(id)).length / new Set([...item.shape, ...shape]).size;
-  const near = state.history.filter(item => overlap(item) >= 0.5);
+  const near = state.history.filter(item => item.source !== 'model' && overlap(item) >= 0.5);
   let recalled = [];
   if (env.SENTINEL_MEMORY?.recall) { try { recalled = (await env.SENTINEL_MEMORY.recall('case on ' + platform + ' with ' + shape.join(' '), 3, { platform, shape })).map(String).slice(0, 3); } catch {} }
   return { dismissed: near.filter(item => item.verdict === 'dismissed').length, confirmed: near.filter(item => item.verdict === 'confirmed').length, recalled };

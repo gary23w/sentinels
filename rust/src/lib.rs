@@ -53,6 +53,7 @@ pub mod signin;
 #[cfg(windows)]
 pub mod startup_win;
 pub mod tool;
+mod trusted_program;
 pub mod update;
 pub mod watch;
 pub mod web;

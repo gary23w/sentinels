@@ -50,6 +50,7 @@ extern "system" {
     fn CloseHandle(handle: Handle) -> i32;
     fn K32EnumProcesses(table: *mut u32, bytes: u32, used: *mut u32) -> i32;
     fn TerminateProcess(process: Handle, code: u32) -> i32;
+    fn IsProcessCritical(process: Handle, critical: *mut i32) -> i32;
 }
 
 #[link(name = "ntdll")]
@@ -92,6 +93,64 @@ fn with<T>(pid: u32, access: u32, action: impl FnOnce(Handle) -> T) -> Option<T>
 }
 
 const QUERY_LIMITED: u32 = 0x1000;
+
+/// No effect is allowed unless both native safety queries say this process is ordinary.
+fn native_protected(handle: Handle) -> Option<bool> {
+    use windows_sys::Win32::System::Threading::{GetProcessInformation, ProcessProtectionLevelInfo, PROCESS_PROTECTION_LEVEL_INFORMATION, PROTECTION_LEVEL_NONE};
+    let mut critical = 0;
+    if unsafe { IsProcessCritical(handle, &mut critical) } == 0 { return None; }
+    if critical != 0 { return Some(true); }
+    let mut protection = PROCESS_PROTECTION_LEVEL_INFORMATION { ProtectionLevel: PROTECTION_LEVEL_NONE };
+    if unsafe { GetProcessInformation(handle, ProcessProtectionLevelInfo, (&mut protection as *mut PROCESS_PROTECTION_LEVEL_INFORMATION).cast(), std::mem::size_of_val(&protection) as u32) } == 0 { return None; }
+    Some(protection.ProtectionLevel != PROTECTION_LEVEL_NONE)
+}
+
+fn native_image(handle: Handle) -> Option<String> {
+    let mut buffer = [0u16; 32768];
+    let mut length = buffer.len() as u32;
+    (unsafe { QueryFullProcessImageNameW(handle, 0, buffer.as_mut_ptr(), &mut length) } != 0)
+        .then(|| String::from_utf16_lossy(&buffer[..(length as usize).min(buffer.len())]))
+}
+
+fn core_service(handle: Handle) -> Option<bool> {
+    let image = native_image(handle)?;
+    let name = base(&image).to_lowercase();
+    if !crate::watch::PROTECTED_NAMES.contains(&name.as_str()) { return Some(false); }
+    // Actual native image plus immutable OS-owned file identity preserves noncritical core/UI/service safety
+    // even where broader ancestor ACLs cannot establish app-installation immunity.
+    crate::trusted_program::core_image(&image)
+}
+
+pub(crate) fn protected_process(proc: &Proc) -> bool {
+    if proc.pid <= 4 { return true; }
+    with(proc.pid, QUERY_LIMITED, |handle| match native_protected(handle) {
+        Some(true) => true,
+        Some(false) => core_service(handle).unwrap_or_else(|| crate::watch::PROTECTED_NAMES.contains(&proc.name.to_lowercase().as_str())),
+        None => crate::watch::PROTECTED_NAMES.contains(&proc.name.to_lowercase().as_str()),
+    }).unwrap_or_else(|| crate::watch::PROTECTED_NAMES.contains(&proc.name.to_lowercase().as_str()))
+}
+
+fn safe_to_affect(handle: Handle) -> bool {
+    native_protected(handle) == Some(false) && core_service(handle) == Some(false)
+}
+
+#[cfg(test)]
+#[test]
+fn native_process_safety_queries_are_read_only_and_recognize_this_ordinary_process() {
+    assert_eq!(with(std::process::id(), QUERY_LIMITED, native_protected), Some(Some(false)));
+    assert_eq!(with(std::process::id(), QUERY_LIMITED, safe_to_affect), Some(true));
+    assert!(!safe_to_affect(std::ptr::null_mut()), "unknown native identity never permits a dangerous effect");
+    // Read metadata only for real OS candidates. No response handle or dangerous operation is opened here.
+    for proc in processes().into_iter().filter(|proc| crate::watch::PROTECTED_NAMES.contains(&proc.name.to_lowercase().as_str())) {
+        if with(proc.pid, QUERY_LIMITED, |handle| {
+            let protected = native_protected(handle) == Some(true) || core_service(handle) == Some(true);
+            if protected { assert!(!safe_to_affect(handle), "{}", proc.name); }
+            protected
+        }).unwrap_or(false) {
+            assert!(protected_process(&proc), "{}", proc.name);
+        }
+    }
+}
 
 fn base(path: &str) -> String {
     path.rsplit(['\\', '/']).next().unwrap_or("").to_string()
@@ -674,13 +733,13 @@ fn real(pid: u32) -> bool {
 
 impl Hands for RealHands {
     fn suspend(&mut self, pid: u32) -> bool {
-        real(pid) && with(pid, 0x0800, |handle| unsafe { NtSuspendProcess(handle) } == 0).unwrap_or(false) // PROCESS_SUSPEND_RESUME
+        real(pid) && with(pid, 0x0800 | QUERY_LIMITED, |handle| safe_to_affect(handle) && unsafe { NtSuspendProcess(handle) } == 0).unwrap_or(false) // PROCESS_SUSPEND_RESUME
     }
     fn resume(&mut self, pid: u32) -> bool {
-        real(pid) && with(pid, 0x0800, |handle| unsafe { NtResumeProcess(handle) } == 0).unwrap_or(false)
+        real(pid) && with(pid, 0x0800 | QUERY_LIMITED, |handle| safe_to_affect(handle) && unsafe { NtResumeProcess(handle) } == 0).unwrap_or(false)
     }
     fn kill(&mut self, pid: u32) -> bool {
-        real(pid) && with(pid, 0x0001, |handle| unsafe { TerminateProcess(handle, 1) } != 0).unwrap_or(false) // PROCESS_TERMINATE
+        real(pid) && with(pid, 0x0001 | QUERY_LIMITED, |handle| safe_to_affect(handle) && unsafe { TerminateProcess(handle, 1) } != 0).unwrap_or(false) // PROCESS_TERMINATE
     }
     fn block(&mut self, addresses: &[String]) -> Option<bool> {
         let wait = Duration::from_secs(15);

@@ -41,8 +41,13 @@ test('the pulse is answered from memory, and the shared state opens only with th
   for (let index = 0; index < 50; index++) await s.call('GET', '/v1/pulse');
   assert.equal(s.queries.length, 0);
   for (const token of [undefined, a.token, ADMIN]) assert.equal((await s.call('GET', '/v1/state', null, token)).status, 401);
-  // One machine stops an attack: the revision moves at once, and every machine can fetch what changed.
+  // A device stop remains a case observation and cannot change peer authority or its revision.
   await s.call('POST', '/v1/report', report([implant([{ action: 'stopped', programs: 1, reason: 'hostile' }])]), a.token);
+  assert.equal((await s.call('GET', '/v1/pulse')).body.revision, before.revision);
+  assert.deepEqual((await s.call('GET', '/v1/state', null, b.state_key)).body.fleet.indicators, {});
+  // An operator confirms the case. The pulse changes and another machine can fetch the authorized address.
+  const found = (await s.call('GET', '/v1/cases', null, ADMIN)).body.cases[0];
+  assert.equal((await s.call('POST', '/v1/cases/' + found.id + '/action', { action: 'confirm' }, ADMIN)).status, 200);
   const after = (await s.call('GET', '/v1/pulse')).body;
   assert.notEqual(after.revision, before.revision);
   const state = (await s.call('GET', '/v1/state', null, b.state_key)).body;

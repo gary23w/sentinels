@@ -1,7 +1,7 @@
 //! The rest of the watcher: what it keeps between runs, what the service tells it, the decisions it carries out on
 //! programs it froze, cleaning up after a stop, and startup entries that appear while it watches.
 
-use super::{protected, Hands, Identity, Mode, Sensor, Watcher};
+use super::{Hands, Identity, Mode, Sensor, Watcher};
 use crate::linux::Snap;
 use crate::net;
 use crate::parse::Proc;
@@ -310,7 +310,7 @@ impl<S: Sensor, H: Hands> Watcher<S, H> {
         let Some(at) = self.more.contained.iter().position(|(known, _)| known == key) else { return };
         let (_, entry) = self.more.contained.remove(at);
         // A recycled process id is skipped.
-        let mut members: Vec<Proc> = entry.members.iter().filter_map(|(pid, started)| procs.iter().find(|proc| proc.pid == *pid && proc.started == *started).cloned()).filter(|proc| !protected(proc, &self.own)).collect();
+        let mut members: Vec<Proc> = entry.members.iter().filter_map(|(pid, started)| procs.iter().find(|proc| proc.pid == *pid && proc.started == *started).cloned()).filter(|proc| !self.protected_process(proc)).collect();
         let spaces = if stop { self.spaces(&members) } else { HashMap::new() };
         if stop {
             members.reverse();
@@ -505,7 +505,7 @@ impl<S: Sensor, H: Hands> Watcher<S, H> {
         let Some(cleaner) = self.cleaner() else { return Vec::new() };
         let files = cleaner.removable(paths);
         // Another running copy of a file about to be taken away is ended first.
-        let copies: Vec<u32> = procs.iter().filter(|proc| !proc.path.is_empty() && files.contains(&proc.path) && !stopped.contains(&(proc.pid, proc.started)) && !protected(proc, &self.own)).map(|proc| proc.pid).collect();
+        let copies: Vec<u32> = procs.iter().filter(|proc| !proc.path.is_empty() && files.contains(&proc.path) && !stopped.contains(&(proc.pid, proc.started)) && !self.protected_process(proc)).map(|proc| proc.pid).collect();
         let ended = match self.hands.as_mut() {
             Some(hands) => copies.into_iter().filter(|pid| hands.kill(*pid)).count(),
             None => 0,
@@ -558,7 +558,7 @@ impl<S: Sensor, H: Hands> Watcher<S, H> {
         let wanted: HashSet<String> = cleaner.removable(&paths).iter().map(|path| path.to_lowercase()).collect();
         let stopped: HashSet<Identity> = members.iter().map(|proc| (proc.pid, proc.started)).collect();
         // Another running copy of a file about to be taken away is ended first.
-        let copies: Vec<u32> = procs.iter().filter(|proc| !proc.path.is_empty() && wanted.contains(&proc.path.to_lowercase()) && !stopped.contains(&(proc.pid, proc.started)) && !protected(proc, &self.own)).map(|proc| proc.pid).collect();
+        let copies: Vec<u32> = procs.iter().filter(|proc| !proc.path.is_empty() && wanted.contains(&proc.path.to_lowercase()) && !stopped.contains(&(proc.pid, proc.started)) && !self.protected_process(proc)).map(|proc| proc.pid).collect();
         let ended = match self.hands.as_mut() {
             Some(hands) => copies.into_iter().filter(|pid| hands.kill(*pid)).count(),
             None => 0,

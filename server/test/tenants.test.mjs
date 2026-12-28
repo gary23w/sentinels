@@ -52,10 +52,12 @@ test("one tenant's keys, machines and operator open nothing at another tenant's 
 test('an attack in one tenant leaves no case, no shared address and no change of state in another', async () => {
   const s = service(), a = await s.enrol(ALPHA, 'web-01'), b = await s.enrol(BRAVO, 'web-01');
   const before = (await s.call(BRAVO.HOST, 'GET', '/v1/pulse')).body.revision;
+  const alphaBefore = (await s.call(ALPHA.HOST, 'GET', '/v1/pulse')).body.revision;
   assert.equal((await s.call(ALPHA.HOST, 'POST', '/v1/report', report([implant]), a.token)).body.saved, 1);
   const own = (await s.call(ALPHA.HOST, 'GET', '/v1/cases', null, ALPHA.ADMIN_TOKEN)).body.cases;
   assert.equal(own.length, 1);
-  assert.deepEqual((await s.call(ALPHA.HOST, 'GET', '/v1/fleet', null, ALPHA.ADMIN_TOKEN)).body.indicators.map(row => row.address), [ATTACKER]);
+  assert.deepEqual((await s.call(ALPHA.HOST, 'GET', '/v1/fleet', null, ALPHA.ADMIN_TOKEN)).body.indicators, []);
+  assert.equal((await s.call(ALPHA.HOST, 'GET', '/v1/pulse')).body.revision, alphaBefore);
   // Bravo: nothing arrived, by any road.
   assert.deepEqual((await s.call(BRAVO.HOST, 'GET', '/v1/cases', null, BRAVO.ADMIN_TOKEN)).body.cases, []);
   assert.deepEqual((await s.call(BRAVO.HOST, 'GET', '/v1/fleet', null, BRAVO.ADMIN_TOKEN)).body.indicators, []);
@@ -65,6 +67,14 @@ test('an attack in one tenant leaves no case, no shared address and no change of
   assert.equal((await s.call(BRAVO.HOST, 'GET', '/v1/cases/' + own[0].id, null, BRAVO.ADMIN_TOKEN)).status, 404);
   assert.equal((await s.call(BRAVO.HOST, 'POST', '/v1/cases/' + own[0].id + '/action', { action: 'trust' }, BRAVO.ADMIN_TOKEN)).status, 404);
   assert.equal((await s.call(ALPHA.HOST, 'GET', '/v1/cases/' + own[0].id, null, ALPHA.ADMIN_TOKEN)).body.state, 'open');
+  // Only Alpha's own operator can authorize its shared destination. Bravo remains unchanged after that too.
+  assert.equal((await s.call(ALPHA.HOST, 'POST', '/v1/cases/' + own[0].id + '/action', { action: 'confirm' }, ALPHA.ADMIN_TOKEN)).status, 200);
+  assert.deepEqual((await s.call(ALPHA.HOST, 'GET', '/v1/fleet', null, ALPHA.ADMIN_TOKEN)).body.indicators.map(row => row.address), [ATTACKER]);
+  assert.notEqual((await s.call(ALPHA.HOST, 'GET', '/v1/pulse')).body.revision, alphaBefore);
+  assert.deepEqual((await s.call(BRAVO.HOST, 'GET', '/v1/cases', null, BRAVO.ADMIN_TOKEN)).body.cases, []);
+  assert.deepEqual((await s.call(BRAVO.HOST, 'GET', '/v1/fleet', null, BRAVO.ADMIN_TOKEN)).body.indicators, []);
+  assert.deepEqual((await s.call(BRAVO.HOST, 'POST', '/v1/report', report([]), b.token)).body.fleet, { indicators: {}, suspects: [] });
+  assert.equal((await s.call(BRAVO.HOST, 'GET', '/v1/pulse')).body.revision, before);
   // The two tenants hand their machines different read keys.
   assert.notEqual(a.state_key, b.state_key);
 });

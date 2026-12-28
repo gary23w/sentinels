@@ -32,7 +32,7 @@ pub const SIEGE_SECONDS: f64 = 600.0;
 const PLAIN_SHELLS: &[&str] = &["cmd.exe", "powershell.exe", "pwsh.exe", "conhost.exe", "sh", "bash", "dash", "zsh", "ksh"];
 /// Never paused or stopped, whatever the score: the operating system, remote access to a server, container
 /// runtimes and security software.
-const PROTECTED_NAMES: &[&str] = &[
+pub(crate) const PROTECTED_NAMES: &[&str] = &[
     "system", "registry", "smss.exe", "csrss.exe", "wininit.exe", "winlogon.exe", "services.exe", "lsass.exe",
     "svchost.exe", "explorer.exe", "dwm.exe", "fontdrvhost.exe", "msmpeng.exe", "nissrv.exe",
     "securityhealthservice.exe", "mpdefendercoreservice.exe", "systemd", "init", "sshd", "kubelet", "containerd",
@@ -76,6 +76,18 @@ pub struct Activity {
 /// What the watcher asks of the machine. Each system has its own sensor; the tests have a scripted one.
 pub trait Sensor {
     fn system(&self) -> &str;
+    /// Kernel-backed critical/protected process identity is a separate safety boundary from app installation.
+    fn system_process(&self, proc: &Proc) -> bool {
+        #[cfg(windows)]
+        { crate::win::protected_process(proc) }
+        #[cfg(not(windows))]
+        { protected_core_image(proc, crate::trusted_program::core_image) }
+    }
+    /// An established administrator-installed executable, checked against this operating system's identity.
+    /// Scripted sensors may supply the identities of their synthetic installed programs.
+    fn trusted_program(&self, proc: &Proc) -> bool {
+        crate::trusted_program::installed(&proc.path)
+    }
     fn processes(&mut self) -> Vec<Proc>;
     /// What is running this instant, where `processes` answers from the last full look.
     fn running_now(&mut self) -> Vec<Proc> {
@@ -224,15 +236,47 @@ pub struct Watcher<S: Sensor, H: Hands> {
 /// A program the scorer or a person may not touch because of what it is, never because of what it is called
 /// while sitting where intruders drop files.
 pub fn protected(proc: &Proc, own: &HashSet<u32>) -> bool {
+    #[cfg(windows)]
+    if crate::win::protected_process(proc) { return true; }
+    #[cfg(not(windows))]
+    if protected_core_image(proc, crate::trusted_program::core_image) { return true; }
+    protected_by(proc, own, || crate::trusted_program::installed(&proc.path))
+}
+
+#[cfg(any(not(windows), test))]
+fn protected_core_image(proc: &Proc, read: impl FnOnce(&str) -> Option<bool>) -> bool {
     let name = proc.name.to_lowercase();
-    if own.contains(&proc.pid) || proc.pid <= 4 || BROWSERS.contains(&name.as_str()) || is_document_parent(&name) {
+    let image = proc.path.rsplit(['/', '\\']).next().unwrap_or("");
+    PROTECTED_NAMES.contains(&name.as_str()) && image.eq_ignore_ascii_case(&proc.name) && read(&proc.path).unwrap_or(true)
+}
+
+#[cfg(test)]
+#[test]
+fn a_core_title_cannot_borrow_a_different_root_owned_interpreters_identity() {
+    let fake = Proc { pid: 500, name: "sshd".into(), path: "/usr/bin/python3".into(), ..Proc::default() };
+    assert!(!protected_core_image(&fake, |_| Some(true)));
+    let actual = Proc { path: "/usr/sbin/sshd".into(), ..fake };
+    assert!(protected_core_image(&actual, |_| Some(true)));
+    assert!(!protected_core_image(&actual, |_| Some(false)), "observed writable authority never grants immunity");
+    assert!(protected_core_image(&actual, |_| None), "unreadable matching OS identity withholds effects");
+}
+
+fn protected_by(proc: &Proc, own: &HashSet<u32>, trusted: impl FnOnce() -> bool) -> bool {
+    let name = proc.name.to_lowercase();
+    if own.contains(&proc.pid) || proc.pid <= 4 {
         return true;
     }
-    let dropped = !proc.path.is_empty() && (unix_temp().is_match(&proc.path) || dropped_windows().is_match(&proc.path));
-    (PROTECTED_NAMES.contains(&name.as_str()) || starts(&name, WEB_SERVER_PREFIXES)) && !dropped
+    let named = BROWSERS.contains(&name.as_str()) || is_document_parent(&name)
+        || PROTECTED_NAMES.contains(&name.as_str()) || starts(&name, WEB_SERVER_PREFIXES);
+    // Unix process titles can be changed without changing the executable. The title and image must agree.
+    let image = proc.path.rsplit(['/', '\\']).next().unwrap_or("");
+    named && image.eq_ignore_ascii_case(&proc.name) && trusted()
 }
 
 impl<S: Sensor, H: Hands> Watcher<S, H> {
+    fn protected_process(&self, proc: &Proc) -> bool {
+        self.sensor.system_process(proc) || protected_by(proc, &self.own, || self.sensor.trusted_program(proc))
+    }
     /// `hands` is `None` in report mode: nothing is ever touched. `system_root` is the lower-cased Windows folder
     /// with a trailing backslash.
     pub fn new(sensor: S, hands: Option<H>, salt: &str, mode: Mode, system_root: &str) -> Watcher<S, H> {
@@ -277,7 +321,7 @@ impl<S: Sensor, H: Hands> Watcher<S, H> {
         let mut frozen = false;
         if self.hands.is_some() && self.sensor.system() != "windows" && (is_shell(&lowered) || starts(&lowered, INTERPRETER_PREFIXES))
             && (self.served(proc.ppid, &snap.parent) || starts(&snap.parent.to_lowercase(), WEB_SERVER_PREFIXES))
-            && !protected(proc, &self.own) && !self.paused.contains(&identity) && !self.released.contains(&identity)
+            && !self.protected_process(proc) && !self.paused.contains(&identity) && !self.released.contains(&identity)
         {
             frozen = self.hands.as_mut().is_some_and(|hands| hands.suspend(proc.pid));
         }
@@ -323,7 +367,7 @@ impl<S: Sensor, H: Hands> Watcher<S, H> {
             return false;
         }
         self.sieges.insert(proc.ppid, now + SIEGE_SECONDS);
-        if self.hands.is_none() || protected(proc, &self.own) || self.trusted.contains(&self.case_key(proc, parent)) || self.released.contains(&identity) || self.paused.contains(&identity) {
+        if self.hands.is_none() || self.protected_process(proc) || self.trusted.contains(&self.case_key(proc, parent)) || self.released.contains(&identity) || self.paused.contains(&identity) {
             return false;
         }
         if !frozen && !self.hands.as_mut().is_some_and(|hands| hands.suspend(proc.pid)) {
@@ -337,7 +381,7 @@ impl<S: Sensor, H: Hands> Watcher<S, H> {
                 if members.len() >= 64 {
                     break;
                 }
-                let found: Vec<u32> = running.iter().filter(|other| other.ppid == above && !self.own.contains(&other.pid) && other.pid != proc.pid).map(|other| other.pid).collect();
+                let found: Vec<u32> = running.iter().filter(|other| other.ppid == above && !self.protected_process(other) && other.pid != proc.pid).map(|other| other.pid).collect();
                 members.extend(&found);
                 queue.extend(&found);
             }
@@ -499,7 +543,7 @@ impl<S: Sensor, H: Hands> Watcher<S, H> {
         let subject = self.tracked[index].proc.clone();
         let identity = (subject.pid, subject.started);
         let reason = containment_reason(outcome);
-        if reason.is_empty() || self.paused.contains(&identity) || self.released.contains(&identity) || protected(&subject, &self.own) {
+        if reason.is_empty() || self.paused.contains(&identity) || self.released.contains(&identity) || self.protected_process(&subject) {
             return None;
         }
         // Only a process that is running right now under that same identity. One that has already exited is
@@ -515,7 +559,7 @@ impl<S: Sensor, H: Hands> Watcher<S, H> {
             if members.len() >= 64 {
                 break;
             }
-            if protected(&proc, &self.own) {
+            if self.protected_process(&proc) {
                 continue;
             }
             queue.extend(procs.iter().filter(|other| other.ppid == proc.pid).cloned());

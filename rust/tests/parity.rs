@@ -214,6 +214,14 @@ mod scripted {
     }
 
     impl Sensor for Scripted {
+        fn system_process(&self, _proc: &Proc) -> bool { false }
+        fn trusted_program(&self, proc: &Proc) -> bool {
+            // The fixtures describe their installed system images explicitly, not files on this computer.
+            let path = proc.path.to_lowercase();
+            (path.starts_with("/usr/") || path.starts_with("/bin/") || path.starts_with("/sbin/")
+                || path.starts_with("c:\\windows\\") || path.starts_with("c:\\program files\\")
+                || path.starts_with("c:\\program files (x86)\\")) && !self.unsigned.contains(&proc.path)
+        }
         fn system(&self) -> &str {
             &self.system
         }
